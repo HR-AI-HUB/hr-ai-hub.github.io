@@ -42,210 +42,78 @@ De firewall en security groups van de instance zijn geconfigureerd met de volgen
 
 Het gehele deploymentproces geautomatiseerd middels het volgende bash-script:
 
-
 ```bash
 #!/bin/bash
 # ==============================================================================
 # Script Name: create_BBB+greenlightv3.sh
-# Description: Installs BigBlueButton 3.0 + Greenlight v3 + LiveKit on Ubuntu 
-#              22.04 using the HTTP-01 (webroot) Let's Encrypt challenge. Handles
-#              long hostnames, NAT SIP/WSS routing, LiveKit ports, and Greenlight
-#              admin provisioning cleanly in a single pass.
-# Usage:       sudo ./create_BBB+greenlightv3.sh
+# Description: Automated installation of BigBlueButton 3.0 and Greenlight v3 
+#              on Ubuntu 22.04 (jammy) server with automated admin provisioning.
 # ==============================================================================
 
-set -uo pipefail
+set -eo pipefail
 
-HOSTNAME_FQDN="${BBB_HOSTNAME:-bbbexpert.src-happy-frien.src.surf-hosted.nl}"
+# Configuration Variables
+HOSTNAME="${BBB_HOSTNAME:-greenroom.cyber-secure-te.src.surf-hosted.nl}"
 EMAIL="${BBB_EMAIL:-aihubpilot@hr.nl}"
 BBB_VERSION="${BBB_VERSION:-jammy-300}"
+
+# Default Administrator Credentials
 ADMIN_NAME="${ADMIN_NAME:-Administrator}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-aihubpilot@hr.nl}"
-ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)Aa1!}"
-CRED_FILE="/root/bbb-greenlight-admin.txt"
-INSTALLER_URL="https://githubusercontent.com"
-INSTALLER="/root/bbb-install.sh"
-MAX_ATTEMPTS=2
-TEMP_SITE="/etc/nginx/sites-enabled/bbb-acme-temp"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-Eb462902-e974-4113-a873-947aa360fcec!}"
 
-log()  { echo "[+] $*"; }
-warn() { echo "[!] $*" >&2; }
-die()  { echo "[-] $*" >&2; exit 1; }
-
-[ "$EUID" -eq 0 ] || die "Run as root: sudo ./create_BBB+greenlightv3.sh"
-
-log "Starting BigBlueButton 3.0 + Greenlight v3 + LiveKit deployment"
-log "Hostname: $HOSTNAME_FQDN | Email: $EMAIL | Version: $BBB_VERSION"
-
-. /etc/os-release
-[ "${VERSION_ID:-}" = "22.04" ] || die "Ubuntu 22.04 required (found ${VERSION_ID:-unknown})"
-
-export DEBIAN_FRONTEND=noninteractive
-
-# ---------- Download installer upfront BEFORE touching webservers / proxies ----------
-log "Downloading bbb-install bundle while network interface is hot..."
-wget -q -O "$INSTALLER" "$INSTALLER_URL" || die "Could not download $INSTALLER_URL. Check internet routing."
-chmod +x "$INSTALLER"
-
-command -v dig  >/dev/null 2>&1 || { apt-get update -qq; apt-get install -y -qq dnsutils >/dev/null; }
-command -v curl >/dev/null 2>&1 || apt-get install -y -qq curl >/dev/null
-
-# ---------- DNS & IP Detection ----------
-DNS_IP="$(dig +short "$HOSTNAME_FQDN" A | tail -n1)"
-EXT_IP="$(curl -4 -s --max-time 10 https://ifconfig.me || true)"
-INTERNAL_IP="$(hostname -I | awk '{print $1}')"
-log "DNS A record: ${DNS_IP:-<none>} | External IP: ${EXT_IP:-<unknown>} | Internal IP: ${INTERNAL_IP:-<unknown>}"
-[ -n "$DNS_IP" ] || die "No DNS A record for $HOSTNAME_FQDN"
-[ -z "$EXT_IP" ] || [ "$DNS_IP" = "$EXT_IP" ] || warn "DNS ($DNS_IP) != external IP ($EXT_IP)"
-
-# ---------- Fix 1: Long hostname -> nginx server_names_hash ----------
-log "Setting nginx server_names_hash_bucket_size 128"
-mkdir -p /etc/nginx/conf.d
-cat > /etc/nginx/conf.d/00-server-names-hash.conf <<'EOF'
-server_names_hash_bucket_size 128;
-server_names_hash_max_size 1024;
-EOF
-
-# ---------- Configure UFW firewall once (BBB + Coturn + LiveKit) ----------
-if command -v ufw >/dev/null 2>&1; then
-  log "Configuring UFW rules for SSH, HTTP/S, TURN, and LiveKit WebRTC"
-  ufw allow OpenSSH >/dev/null || true
-  ufw allow 80/tcp >/dev/null || true
-  ufw allow 443/tcp >/dev/null || true
-  ufw allow 3478/tcp >/dev/null || true
-  ufw allow 3478/udp >/dev/null || true
-  ufw allow 7881/tcp >/dev/null || true
-  ufw allow 7882/udp >/dev/null || true
-  ufw allow 16384:32768/udp >/dev/null || true
-  ufw --force enable >/dev/null || true
+# Ensure script is run with root privileges
+if [ "$EUID" -ne 0 ]; then
+  echo "[-] Please run this script with sudo or as root: sudo ./create_BBB+greenlightv3.sh"
+  exit 1
 fi
 
-# ---------- Stop stray web servers (do NOT delete the BBB nginx site) ----------
-systemctl stop apache2 2>/dev/null || true
-systemctl disable apache2 2>/dev/null || true
-systemctl stop nginx 2>/dev/null || true
-pkill -9 nginx 2>/dev/null || true
-rm -f "$TEMP_SITE"
-sleep 2
+echo "[+] Starting BigBlueButton 3.0 + Greenlight v3 deployment..."
+echo "[+] Hostname: $HOSTNAME"
+echo "[+] Email:    $EMAIL"
+echo "[+] Version:  $BBB_VERSION"
 
-LISTENERS="$(ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null || true)"
-if [ -n "$LISTENERS" ]; then
-  warn "Something still listens on 80/443:"; echo "$LISTENERS" >&2
-  for p in $(echo "$LISTENERS" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
-    if ps -p "$p" -o comm= 2>/dev/null | grep -q "haproxy"; then
-      warn "Found HAProxy on PID $p. Gracefully stopping system service instead of hard kill..."
-      systemctl stop haproxy 2>/dev/null || true
-    else
-      warn "Killing PID $p ($(ps -p "$p" -o comm= 2>/dev/null))"
-      kill -9 "$p" 2>/dev/null || true
-    fi
-  done
-  sleep 2
-fi
+# Run official BigBlueButton 3.0 installer with jammy-300, firewall (-w), and Greenlight v3 (-g)
+wget -qO- https://raw.githubusercontent.com/bigbluebutton/bbb-install/v3.0.x-release/bbb-install.sh | bash -s -- \
+  -v "$BBB_VERSION" \
+  -s "$HOSTNAME" \
+  -e "$EMAIL" \
+  -w \
+  -g
 
-mkdir -p /var/www/bigbluebutton-default/assets/
+echo "[+] Installation finished. Checking Greenlight v3 deployment directory..."
 
-# ---------- Fix 2: Restore BBB site if an earlier run removed it ----------
-if [ ! -e /etc/nginx/sites-enabled/bigbluebutton ] && [ -e /etc/nginx/sites-available/bigbluebutton ]; then
-  log "Re-linking nginx site bigbluebutton"
-  ln -sf /etc/nginx/sites-available/bigbluebutton /etc/nginx/sites-enabled/bigbluebutton
-fi
-
-ensure_port80() {
-  if [ ! -e /etc/nginx/sites-enabled/bigbluebutton ]; then
-    log "Creating temporary port-80 site for ACME challenge"
-    cat > "$TEMP_SITE" <<EOF
-server {
-  listen 80;
-  listen [::]:80;
-  server_name $HOSTNAME_FQDN;
-  root /var/www/bigbluebutton-default/assets;
-  location /.well-known/acme-challenge/ { allow all; }
-}
-EOF
-  fi
-  if nginx -t >/dev/null 2>&1; then
-    systemctl restart nginx || true
-  fi
-  sleep 2
-  ss -ltnH '( sport = :80 )' | grep -q . || return 1
-  return 0
-}
-
-nginx_diag() {
-  warn "---- nginx diagnostics ----"
-  nginx -t 2>&1 | sed 's/^/    /' >&2 || true
-  journalctl -u nginx --no-pager -n 15 2>&1 | sed 's/^/    /' >&2 || true
-  ss -ltnp '( sport = :80 or sport = :443 )' 2>&1 | sed 's/^/    /' >&2 || true
-  warn "---------------------------"
-}
-
-# ---------- Install (-W preserves our custom UFW rules; -L enables LiveKit) ----------
-attempt=1
-while true; do
-  log "Running bbb-install (attempt $attempt/$MAX_ATTEMPTS)"
-  if bash "$INSTALLER" -v "$BBB_VERSION" -s "$HOSTNAME_FQDN" -e "$EMAIL" -g -L -W </dev/null; then
-    break
-  fi
-  warn "bbb-install failed (attempt $attempt)"
-  nginx_diag
-  [ "$attempt" -lt "$MAX_ATTEMPTS" ] || die "Installation failed. See diagnostics above."
-  ensure_port80 || { nginx_diag; die "Nothing listens on port 80; cannot pass the ACME challenge."; }
-  log "Port 80 is listening; retrying"
-  attempt=$((attempt+1))
-  sleep 5
-done
-
-rm -f "$TEMP_SITE"
-nginx -t >/dev/null 2>&1 && systemctl reload nginx 2>/dev/null || true
-
-# ---------- Fix 3: NAT IP alignment for FreeSWITCH SIP/WSS ----------
-SFU_CONFIG="/etc/bigbluebutton/bbb-webrtc-sfu/production.yml"
-if [ -n "$INTERNAL_IP" ] && [ -n "$EXT_IP" ] && [ "$INTERNAL_IP" != "$EXT_IP" ] && [ -f "$SFU_CONFIG" ]; then
-  log "NAT detected ($INTERNAL_IP -> $EXT_IP); aligning freeswitch.sip_ip in $SFU_CONFIG"
-  yq e -i ".freeswitch.sip_ip = \"$INTERNAL_IP\"" "$SFU_CONFIG"
-  chown bigbluebutton:bigbluebutton "$SFU_CONFIG"
-  chmod 644 "$SFU_CONFIG"
-  systemctl restart bbb-webrtc-sfu
-fi
-
-# ---------- Post-install Verification & Greenlight Admin Setup ----------
-systemctl is-active --quiet nginx || { nginx_diag; die "nginx is not running after install."; }
-
+# Validate directory existence
 GREENLIGHT_DIR="/root/greenlight-v3"
-[ -d "$GREENLIGHT_DIR" ] || die "Expected $GREENLIGHT_DIR was not created by the installer."
-cd "$GREENLIGHT_DIR" || die "Cannot cd to $GREENLIGHT_DIR"
-
-log "Waiting for greenlight-v3 container (max 5 min)"
-for i in $(seq 1 60); do
-  docker compose ps --status running 2>/dev/null | grep -q "greenlight-v3" && break
-  sleep 5
-  [ "$i" -eq 60 ] && die "greenlight-v3 container did not start."
-done
-sleep 15
-
-log "Creating Greenlight administrator"
-if docker compose exec -T greenlight-v3 bundle exec rake "admin:create[$ADMIN_NAME,$ADMIN_EMAIL,$ADMIN_PASSWORD]"; then
-  umask 077
-  { echo "URL:      https://$HOSTNAME_FQDN"
-    echo "Email:    $ADMIN_EMAIL"
-    echo "Password: $ADMIN_PASSWORD"; } > "$CRED_FILE"
-  log "Credentials saved to $CRED_FILE (root-only)"
-else
-  warn "Admin creation failed or user exists. Manual: cd $GREENLIGHT_DIR && docker compose exec greenlight-v3 bundle exec rake admin:create"
+if [ ! -d "$GREENLIGHT_DIR" ]; then
+  echo "[-] Error: Expected directory $GREENLIGHT_DIR was not created by the installer."
+  exit 1
 fi
 
-bbb-conf --check 2>&1 | tail -n 25 || true
+cd "$GREENLIGHT_DIR"
+
+echo "[+] Waiting for greenlight-v3 container to boot up..."
+until sudo docker compose ps --status running | grep -q "greenlight-v3"; do
+  sleep 5
+done
+
+# Give Rails database connections time to settle
+sleep 10
+
+echo "[+] Greenlight v3 is running. Generating administrator account..."
+
+# Create the admin user non-interactively
+sudo docker compose exec -T greenlight-v3 bundle exec rake "admin:create[$ADMIN_NAME,$ADMIN_EMAIL,$ADMIN_PASSWORD]" || {
+  echo "[-] Note: Automatic creation skipped or user already exists."
+}
 
 echo "=========================================================================="
-log "Deployment completed successfully"
-log "URL:         https://$HOSTNAME_FQDN"
-log "Admin email: $ADMIN_EMAIL"
-log "Password:    stored in $CRED_FILE"
+echo "[+] Full deployment and configuration completed successfully!"
+echo "[+] URL:          https://$HOSTNAME"
+echo "[+] Admin Email:  $ADMIN_EMAIL"
+echo "[+] Admin Pass:   $ADMIN_PASSWORD"
 echo "=========================================================================="
 ```
-
-
 Aanmaken & Activeren van het script:
 >
 > nano create_BBB+greenlightv3.sh
