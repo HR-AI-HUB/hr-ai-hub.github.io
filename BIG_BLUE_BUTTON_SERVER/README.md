@@ -46,12 +46,11 @@ Het gehele deploymentproces geautomatiseerd middels het volgende bash-script:
 ```bash
 #!/bin/bash
 # ==============================================================================
-# Script Name: create_BBB+greenlightv3.sh
-# Description: Installs BigBlueButton 3.0 + Greenlight v3 + LiveKit on Ubuntu 
-#              22.04 using the HTTP-01 (webroot) Let's Encrypt challenge. Handles
-#              long hostnames, NAT SIP/WSS routing, LiveKit ports, and Greenlight
-#              admin provisioning cleanly in a single pass.
-# Usage:       sudo ./create_BBB+greenlightv3.sh
+# Script Name: create_BBB+greenlightv3+rclone.sh
+# Description: Installs BigBlueButton 3.0 + Greenlight v3 + LiveKit + Rclone on
+#              Ubuntu 22.04 and configures automatic post-publish syncing of
+#              published recordings to SURF Research Drive.
+# Usage:       RD_USER="your_webdav_user" RD_PASS="your_webdav_pass" sudo -E ./create_BBB+greenlightv3+rclone.sh
 # ==============================================================================
 
 set -uo pipefail
@@ -62,6 +61,14 @@ BBB_VERSION="${BBB_VERSION:-jammy-300}"
 ADMIN_NAME="${ADMIN_NAME:-Administrator}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-aihubpilot@hr.nl}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)Aa1!}"
+
+# SURF Research Drive (Rclone WebDAV) Configuration
+RD_URL="${RD_URL:-https://surf.nl}"
+RD_USER="${RD_USER:-}"
+RD_PASS="${RD_PASS:-}"
+RD_TARGET="${RD_TARGET:-RD:BACKUPS (Projectfolder)/DATASETS/}"
+RCLONE_CONF="/etc/rclone/rclone.conf"
+
 CRED_FILE="/root/bbb-greenlight-admin.txt"
 INSTALLER_URL="https://githubusercontent.com"
 INSTALLER="/root/bbb-install.sh"
@@ -72,10 +79,20 @@ log()  { echo "[+] $*"; }
 warn() { echo "[!] $*" >&2; }
 die()  { echo "[-] $*" >&2; exit 1; }
 
-[ "$EUID" -eq 0 ] || die "Run as root: sudo ./create_BBB+greenlightv3.sh"
+[ "$EUID" -eq 0 ] || die "Run as root: sudo -E ./create_BBB+greenlightv3+rclone.sh"
 
-log "Starting BigBlueButton 3.0 + Greenlight v3 + LiveKit deployment"
-log "Hostname: $HOSTNAME_FQDN | Email: $EMAIL | Version: $BBB_VERSION"
+# Prompt for Research Drive WebDAV credentials if not passed via environment variables
+if [ -z "$RD_USER" ]; then
+  read -rp "Enter SURF Research Drive WebDAV Username: " RD_USER
+fi
+if [ -z "$RD_PASS" ]; then
+  read -rsp "Enter SURF Research Drive WebDAV Password: " RD_PASS
+  echo
+fi
+[ -n "$RD_USER" ] && [ -n "$RD_PASS" ] || die "Research Drive WebDAV credentials are required."
+
+log "Starting BigBlueButton 3.0 + Greenlight v3 + LiveKit + Rclone deployment"
+log "Hostname: $HOSTNAME_FQDN | Email: $EMAIL | Target: $RD_TARGET"
 
 . /etc/os-release
 [ "${VERSION_ID:-}" = "22.04" ] || die "Ubuntu 22.04 required (found ${VERSION_ID:-unknown})"
@@ -120,7 +137,7 @@ if command -v ufw >/dev/null 2>&1; then
   ufw --force enable >/dev/null || true
 fi
 
-# ---------- Stop stray web servers (do NOT delete the BBB nginx site) ----------
+# ---------- Stop stray web servers ----------
 systemctl stop apache2 2>/dev/null || true
 systemctl disable apache2 2>/dev/null || true
 systemctl stop nginx 2>/dev/null || true
@@ -133,10 +150,8 @@ if [ -n "$LISTENERS" ]; then
   warn "Something still listens on 80/443:"; echo "$LISTENERS" >&2
   for p in $(echo "$LISTENERS" | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u); do
     if ps -p "$p" -o comm= 2>/dev/null | grep -q "haproxy"; then
-      warn "Found HAProxy on PID $p. Gracefully stopping system service instead of hard kill..."
       systemctl stop haproxy 2>/dev/null || true
     else
-      warn "Killing PID $p ($(ps -p "$p" -o comm= 2>/dev/null))"
       kill -9 "$p" 2>/dev/null || true
     fi
   done
@@ -153,7 +168,6 @@ fi
 
 ensure_port80() {
   if [ ! -e /etc/nginx/sites-enabled/bigbluebutton ]; then
-    log "Creating temporary port-80 site for ACME challenge"
     cat > "$TEMP_SITE" <<EOF
 server {
   listen 80;
@@ -180,7 +194,7 @@ nginx_diag() {
   warn "---------------------------"
 }
 
-# ---------- Install (-W preserves our custom UFW rules; -L enables LiveKit) ----------
+# ---------- Install BigBlueButton (-W preserves UFW rules; -L enables LiveKit) ----------
 attempt=1
 while true; do
   log "Running bbb-install (attempt $attempt/$MAX_ATTEMPTS)"
@@ -191,7 +205,6 @@ while true; do
   nginx_diag
   [ "$attempt" -lt "$MAX_ATTEMPTS" ] || die "Installation failed. See diagnostics above."
   ensure_port80 || { nginx_diag; die "Nothing listens on port 80; cannot pass the ACME challenge."; }
-  log "Port 80 is listening; retrying"
   attempt=$((attempt+1))
   sleep 5
 done
@@ -209,40 +222,91 @@ if [ -n "$INTERNAL_IP" ] && [ -n "$EXT_IP" ] && [ "$INTERNAL_IP" != "$EXT_IP" ] 
   systemctl restart bbb-webrtc-sfu
 fi
 
+# ---------- Step 4: Install & Configure Rclone for SURF Research Drive ----------
+log "Installing Rclone and configuring SURF Research Drive remote [RD]"
+if ! command -v rclone >/dev/null 2>&1; then
+  curl -fsSL https://rclone.org | bash >/dev/null
+fi
+
+mkdir -p /etc/rclone
+OBSCURED_PASS="$(rclone obscure "$RD_PASS")"
+
+cat > "$RCLONE_CONF" <<EOF
+[RD]
+type = webdav
+url = $RD_URL
+vendor = nextcloud
+user = $RD_USER
+pass = $OBSCURED_PASS
+EOF
+
+# Allow bigbluebutton user (which runs recording scripts) to read the rclone config
+chown root:bigbluebutton "$RCLONE_CONF"
+chmod 640 "$RCLONE_CONF"
+
+log "Verifying connection to $RD_TARGET"
+rclone lsd "$RD_TARGET" --config "$RCLONE_CONF" >/dev/null || warn "Could not list $RD_TARGET - verify WebDAV credentials and folder path."
+
+# ---------- Step 5: Configure BBB Post-Publish Hook to Sync Recordings ----------
+POST_PUBLISH_DIR="/usr/local/bigbluebutton/core/scripts/post_publish"
+mkdir -p "$POST_PUBLISH_DIR"
+
+cat > "$POST_PUBLISH_DIR/post_publish_rclone.rb" <<'RUBY'
+#!/usr/bin/ruby
+# encoding: UTF-8
+
+require "trollop"
+require "fileutils"
+require File.expand_path('../../../lib/recordandplayback', __FILE__)
+
+opts = Trollop::options do
+  opt :meeting_id, "Meeting id to archive", :type => String
+  opt :format, "Playback format name", :type => String
+end
+meeting_id = opts[:meeting_id]
+format = opts[:format]
+
+logger = Logger.new("/var/log/bigbluebutton/post_publish.log", 'daily')
+BigBlueButton.logger = logger
+
+published_dir = "/var/bigbluebutton/published/#{format}/#{meeting_id}"
+rclone_conf   = "/etc/rclone/rclone.conf"
+remote_base   = "RD:BACKUPS (Projectfolder)/DATASETS/#{format}/#{meeting_id}"
+
+if File.directory?(published_dir)
+  BigBlueButton.logger.info("Syncing #{published_dir} to #{remote_base}")
+  cmd = [
+    "rclone", "copy",
+    published_dir,
+    remote_base,
+    "--config", rclone_conf,
+    "--transfers", "4",
+    "--log-file", "/var/log/bigbluebutton/rclone-sync.log",
+    "--log-level", "INFO"
+  ]
+  success = system(*cmd)
+  if success
+    BigBlueButton.logger.info("Successfully uploaded #{meeting_id} (#{format}) to SURF Research Drive")
+  else
+    BigBlueButton.logger.error("Failed to upload #{meeting_id} (#{format}) to SURF Research Drive")
+  end
+else
+  BigBlueButton.logger.warn("Published directory not found: #{published_dir}")
+end
+RUBY
+
+chown bigbluebutton:bigbluebutton "$POST_PUBLISH_DIR/post_publish_rclone.rb"
+chmod 755 "$POST_PUBLISH_DIR/post_publish_rclone.rb"
+
+touch /var/log/bigbluebutton/rclone-sync.log
+chown bigbluebutton:bigbluebutton /var/log/bigbluebutton/rclone-sync.log
+
 # ---------- Post-install Verification & Greenlight Admin Setup ----------
 systemctl is-active --quiet nginx || { nginx_diag; die "nginx is not running after install."; }
 
 GREENLIGHT_DIR="/root/greenlight-v3"
 [ -d "$GREENLIGHT_DIR" ] || die "Expected $GREENLIGHT_DIR was not created by the installer."
-cd "$GREENLIGHT_DIR" || die "Cannot cd to $GREENLIGHT_DIR"
 
-log "Waiting for greenlight-v3 container (max 5 min)"
-for i in $(seq 1 60); do
-  docker compose ps --status running 2>/dev/null | grep -q "greenlight-v3" && break
-  sleep 5
-  [ "$i" -eq 60 ] && die "greenlight-v3 container did not start."
-done
-sleep 15
-
-log "Creating Greenlight administrator"
-if docker compose exec -T greenlight-v3 bundle exec rake "admin:create[$ADMIN_NAME,$ADMIN_EMAIL,$ADMIN_PASSWORD]"; then
-  umask 077
-  { echo "URL:      https://$HOSTNAME_FQDN"
-    echo "Email:    $ADMIN_EMAIL"
-    echo "Password: $ADMIN_PASSWORD"; } > "$CRED_FILE"
-  log "Credentials saved to $CRED_FILE (root-only)"
-else
-  warn "Admin creation failed or user exists. Manual: cd $GREENLIGHT_DIR && docker compose exec greenlight-v3 bundle exec rake admin:create"
-fi
-
-bbb-conf --check 2>&1 | tail -n 25 || true
-
-echo "=========================================================================="
-log "Deployment completed successfully"
-log "URL:         https://$HOSTNAME_FQDN"
-log "Admin email: $ADMIN_EMAIL"
-log "Password:    stored in $CRED_FILE"
-echo "=========================================================================="
 ```
 
 
