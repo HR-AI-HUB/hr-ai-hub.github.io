@@ -652,6 +652,21 @@ sudo tail -n 100 /var/log/bigbluebutton/rclone-copy.log
 
 Start vervolgens een Greenlight-kamer, neem ongeveer één minuut op, beëindig de bijeenkomst en wacht tot BBB de opname heeft gepubliceerd. Controleer zowel de playback in Greenlight als de nieuwe map in SURF Research Drive. Een geslaagde `rclone lsd` bewijst **niet** dat de post-publish hook is uitgevoerd.
 
+#### Voorbeeld van een geslaagde opname-export
+
+De onderstaande screenshot toont het verwachte resultaat in SURF Research Drive nadat BBB een opname heeft gepubliceerd en de post-publish hook `rclone copy` succesvol heeft uitgevoerd.
+
+![SURF Research Drive toont de automatisch geëxporteerde BBB-opname](./images/surf-research-drive-recording-export-success.png)
+
+De mapnaam is het BBB **meeting ID**. Binnen die map staan de gepubliceerde playbackbestanden, waaronder:
+
+- `presentation/` met presentaties, slides en whiteboardgegevens;
+- `video/` met webcam-/videogegevens;
+- `metadata.xml` met opname- en vergadermetadata;
+- `captions.json`, `deskshare.xml`, `layout.xml` en andere playbackbestanden.
+
+Deze bestandsstructuur is het bewijs dat de gehele keten werkt: **BBB-opname → BBB-publicatie → post-publish hook → rclone → SURF Research Drive**. Controleer ook de logregel `SURF Research Drive copy completed for <meeting-id>` in `/var/log/bigbluebutton/rclone-post-publish.log` voordat u lokale opnames volgens het bewaarbeleid verwijdert.
+
 **Belangrijk:** `rclone obscure` maakt een wachtwoord slechts minder leesbaar; het is geen sterke versleuteling. Bescherm daarom de VM, de groep `bigbluebutton`, `/etc/rclone/rclone.conf` en VM-snapshots. Kopieer of commit dit bestand nooit.
 
 ---
