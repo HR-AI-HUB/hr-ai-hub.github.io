@@ -334,7 +334,7 @@ De SRC-cloudfirewall en de door BBB ingestelde VM-firewall moeten beide deze med
 2. **Publieke netwerktoegang:** een publiek IPv4-adres of correct ingestelde SRC-NAT-koppeling naar deze VM.
 3. **Definitief FQDN:** bijvoorbeeld `bbbrclone.src-happy-frien.src.surf-hosted.nl`. Maak vooraf een DNS **A-record** dat naar het publieke IPv4-adres van deze VM verwijst. Dit wordt tijdens het script gecontroleerd; een mismatch stopt de installatie.
 4. **Let's Encrypt-e-mail:** een functioneel adres voor certificaatmeldingen.
-5. **SURF Research Drive:** de exacte WebDAV-URL, gebruikersnaam, app-/servicewachtwoord en doelmap. Gebruik een account met uitsluitend de noodzakelijke rechten op de doelmap en sla de waarden op in de projectwachtwoordkluis.
+5. **SURF Research Drive:** maak in de Research Drive-interface eerst afzonderlijke **WebDAV credentials** aan (gebruikersnaam en wachtwoord). Dit zijn niet automatisch dezelfde gegevens als de normale SURF/HR-aanmelding. Voor de HR Research Drive-omgeving is de WebDAV-URL `https://hr.data.surf.nl/remote.php/webdav/`; `https://my-researchdrive.surf.nl/remote.php/webdav/` is slechts een voorbeeld uit algemene rclone-documentatie. Verzamel daarnaast het exacte doelpad. Gebruik een account met uitsluitend de noodzakelijke rechten op de doelmap en sla de waarden op in de projectwachtwoordkluis. Gebruik **niet** een browserdeel-link zoals `https://hr.data.surf.nl/s/...`; die werkt niet als WebDAV-endpoint voor rclone.
 6. **Optioneel opnamevolume:** als opnames niet op de systeemschijf mogen staan, koppel, formatteer en mount het SRC-volume vooraf, bijvoorbeeld op `/mnt/bbb`. De mount moet actief zijn voordat het script start.
 7. **Geen concurrerende webdienst:** TCP 80 en TCP 443 mogen op de VM niet door Apache, Nginx, Langflow, een reverse proxy of een andere container worden gebruikt.
 
@@ -515,7 +515,58 @@ nano create_BBB+greenlightv3+rclone.sh
    sudo ./create_BBB+greenlightv3+rclone.sh
    ```
 
-Het script vraagt interactief om de FQDN-, Let's Encrypt- en Research Drive-gegevens. Hierdoor komen WebDAV-geheimen niet in de shellhistorie, de scriptbron of de repository terecht. Gebruik in SURF Research Drive een projectserviceaccount of app-wachtwoord met uitsluitend toegang tot de beoogde opnamemap.
+Het script vraagt interactief om de FQDN-, Let's Encrypt- en Research Drive-gegevens. Hierdoor komen WebDAV-geheimen niet in de shellhistorie, de scriptbron of de repository terecht.
+
+### De rclone/Research Drive-vragen invullen
+
+Het script configureert rclone automatisch; u hoeft **niet** vooraf `rclone config` uit te voeren en u hoeft Research Drive **niet** via `rclone mount` te koppelen. BBB verwerkt opnames op de lokale VM-schijf en de post-publish hook gebruikt vervolgens `rclone copy` om alleen volledig gepubliceerde opnames te exporteren. Dit is betrouwbaarder dan een WebDAV-mount gebruiken als actieve BBB-opslag.
+
+Maak vóór uitvoering in de Research Drive-webinterface afzonderlijke **WebDAV credentials**. Gebruik niet uw normale Research Drive-wachtwoord als de interface aparte WebDAV-gegevens aanbiedt. Een browser-share-link, bijvoorbeeld `https://hr.data.surf.nl/s/<deelcode>`, is uitsluitend voor browsers en mag niet bij een scriptprompt worden ingevuld.
+
+| Scriptprompt | Waarde voor deze HR Research Drive-omgeving |
+|---|---|
+| `SURF Research Drive WebDAV URL` | `https://hr.data.surf.nl/remote.php/webdav/` |
+| `SURF Research Drive WebDAV username` | De bij Research Drive aangemaakte **WebDAV-gebruikersnaam** |
+| `SURF Research Drive app password` | Het bijbehorende **WebDAV-wachtwoord**; de terminal toont tijdens typen niets, dat is normaal |
+| `SURF Research Drive folder for BBB recordings` | Het pad vanaf de Research Drive-root, bijvoorbeeld `EXPERTISE_TEAM_USE_CASE_CODE_2026 (Projectfolder)/BBBV04_RECORDINGS` |
+| `Use a separately mounted recording volume? [y/N]` | `N`, tenzij u vooraf een apart SRC-volume hebt gemount, bijvoorbeeld op `/mnt/bbb` |
+
+#### Alternatief voorbeeld: password-protected publieke deel-link
+
+Gebruik bij voorkeur afzonderlijke WebDAV credentials met schrijfrechten. Wanneer het project echter expliciet een **password-protected publieke deel-link** gebruikt, configureert u de link eerst in Research Drive met een schrijfrecht zoals **Upload and edit / Can edit**. Een link met alleen **View only** kan geen BBB-opnames ontvangen.
+
+Voor een deel-link in de vorm `https://hr.data.surf.nl/s/MR7Qw6nPRDbepKF` gebruikt u bij het script de volgende waarden. Vul nooit de browserlink zelf in bij de WebDAV-URL.
+
+| Scriptprompt | Voorbeeldwaarde voor een publieke deel-link |
+|---|---|
+| `BigBlueButton FQDN` | `bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl` |
+| `Let's Encrypt email address` | Het functionele beheeradres, bijvoorbeeld `aihubpilot@hr.nl` |
+| `SURF Research Drive WebDAV URL` | `https://hr.data.surf.nl/public.php/webdav/` |
+| `SURF Research Drive WebDAV username` | `MR7Qw6nPRDbepKF` — het token, dus het deel na `/s/` in de deel-link |
+| `SURF Research Drive app password` | Het wachtwoord dat op deze **deel-link** is ingesteld; bij invoer toont de terminal geen tekens |
+| `SURF Research Drive folder for BBB recordings` | `.` — de root van de gedeelde map; voer geen bovenliggende Research Drive-paden in |
+| `Use a separately mounted recording volume? [y/N]` | `N`, tenzij een apart SRC-volume vooraf is gemount |
+
+Bij dit voorbeeld is de gedeelde rootmap al `BBBV04_RECORDINGS`; de post-publish hook kopieert opnames daarom naar `BBBV04_RECORDINGS/<format>/<meeting-id>`. Als de scriptverbindingstest faalt, controleer eerst het deel-token, het deel-linkwachtwoord en dat de deel-link upload-/bewerkrechten heeft. Gebruik daarna zo nodig de voorkeursmethode met afzonderlijke WebDAV credentials en schrijfrechten op de doelmap.
+
+Voor het voorbeeldpad maakt het script automatisch deze rclone remote-configuratie in `/etc/rclone/rclone.conf`:
+
+```ini
+[research-drive]
+type = webdav
+url = https://hr.data.surf.nl/remote.php/webdav/
+vendor = nextcloud
+user = <uw-WebDAV-gebruikersnaam>
+pass = <door-rclone-obscured-WebDAV-wachtwoord>
+```
+
+De remote heet in dit script `research-drive`; de naam `RD` in andere rclone-handleidingen is slechts een alternatief label. Beide namen zijn geldig, maar gebruik in de vervolgcommando's uit deze README steeds `research-drive:`. Na installatie wordt iedere gepubliceerde BBB-opname naar het volgende pad gekopieerd:
+
+```text
+research-drive:EXPERTISE_TEAM_USE_CASE_CODE_2026 (Projectfolder)/BBBV04_RECORDINGS/<format>/<meeting-id>
+```
+
+De configuratie is beperkt tot `root` en de groep `bigbluebutton`; het script test de WebDAV-verbinding voordat de post-publish hook wordt geactiveerd.
 
 ### Wat het script configureert
 
@@ -653,11 +704,11 @@ BBB-opnames bevatten potentieel persoonsgegevens, audio/video en gedeelde scherm
 
 Voor export naar SURF Research Drive:
 
-1. Maak een projectmap met passende leden- en schrijfrechten.
-2. Maak een dedicated WebDAV/app-wachtwoord of serviceaccount als het lokale beleid dat toestaat; gebruik geen persoonlijk hoofdwachtwoord.
-3. Installeer en configureer `rclone` op de VM met een configuratiebestand dat alleen door bevoegde processen leesbaar is (bijvoorbeeld `root:bigbluebutton`, modus `640`).
-4. Test met een niet-gevoelige proefmap via `rclone lsd` en `rclone copy --dry-run`.
-5. Richt daarna een gecontroleerde, gelogde exporttaak in die pas start nadat BBB de opname heeft gepubliceerd. Verwijder lokale opnames pas nadat integriteit en herstelbaarheid van de externe kopie zijn geverifieerd.
+1. Maak een projectmap met passende leden- en schrijfrechten, bijvoorbeeld `EXPERTISE_TEAM_USE_CASE_CODE_2026 (Projectfolder)/BBBV04_RECORDINGS`.
+2. Maak in Research Drive afzonderlijke **WebDAV credentials**. Voor de HR-omgeving gebruikt rclone de WebDAV-endpoint `https://hr.data.surf.nl/remote.php/webdav/`, niet een browserdeel-link (`https://hr.data.surf.nl/s/...`).
+3. Het installatiescript installeert en configureert `rclone` automatisch als een WebDAV-remote met de naam `research-drive`, in een bestand dat alleen bevoegde processen kunnen lezen (`root:bigbluebutton`, modus `640`). Voer daarom niet aanvullend `rclone config` uit voor deze BBB-export.
+4. Het script test de doelmap met `rclone lsd` voordat het de exporthook configureert. Test na installatie met een niet-gevoelige BBB-testopname en controleer de logbestanden.
+5. De post-publish hook voert `rclone copy` uit nadat BBB een opname heeft gepubliceerd; zij gebruikt geen `rclone mount`. Verwijder lokale opnames pas nadat integriteit en herstelbaarheid van de externe kopie zijn geverifieerd.
 
 Neem geen WebDAV-geheimen op in shellcommando's, Docker Compose-bestanden of deze repository. Automatiseer verwijdering alleen als de bewaartermijn, back-upstatus en herstelprocedure expliciet zijn goedgekeurd.
 
