@@ -64,7 +64,11 @@ Capaciteit hangt sterk af van webcams, gedeeld scherm, dial-in, opnames en gelij
 ## SURF Research Cloud voorbereiden
 
 1. Open in SRC de collaboration/projectomgeving die eigenaar van de dienst wordt.
-2. Open **Development** → **Catalog items** en gebruik het catalog item **`TINY-24.04-BBB-4.0`**. Dit is het goedgekeurde BBB-specifieke catalog item; gebruik niet het eerdere Flowise-, Langflow- of Traefik-catalog item.
+2. Open **Development** → **Catalog items** en gebruik het catalog item
+
+>**`TINY-24.04-BBB-4.0`**
+
+Dit is het goedgekeurde BBB-specifieke catalog item; gebruik niet het eerdere Flowise-, Langflow- of Traefik-catalog item.
 3. Maak vanuit **`TINY-24.04-BBB-4.0`** een **nieuwe, dedicated Ubuntu 24.04 LTS VM** aan. Kies geen bestaande applicatiecatalogusimage en geen desktopimage.
 4. Kies de grootte **8 Core – 64 GB RAM**. Dit voldoet ruim aan de BBB-minimumvereisten; kies geen kleiner profiel voor productie.
 5. Laat **Docker Environment** in het catalog item niet selecteren. De officiële BBB-installer installeert zelf de benodigde Docker-componenten; Flowise of Traefik mag niet worden meegeleverd.
@@ -369,22 +373,41 @@ trap 'die "Installation stopped at line $LINENO. Review the message above; do no
   die "Ubuntu 24.04 is required (found ${PRETTY_NAME:-unknown})."
 [ "$(uname -m)" = 'x86_64' ] || die 'A 64-bit x86_64 VM is required.'
 
-read -r -p 'BigBlueButton FQDN (for example bbb.example.org): ' HOSTNAME_FQDN
-read -r -p "Let's Encrypt email address: " LE_EMAIL
-read -r -p 'SURF Research Drive WebDAV URL: ' RD_URL
-read -r -p 'SURF Research Drive WebDAV username: ' RD_USER
-read -r -s -p 'SURF Research Drive app password: ' RD_PASS
-echo
-read -r -p 'SURF Research Drive folder for BBB recordings (for example Project/BBB-recordings): ' RD_TARGET
-read -r -p 'Use a separately mounted recording volume? [y/N]: ' USE_RECORDING_VOLUME
+# BBB hostnames can exceed Nginx's default server-name hash size. Create this
+# before the official installer starts Nginx, so the ACME HTTP-01 challenge works.
+install -d -m 0755 /etc/nginx/conf.d
+cat > /etc/nginx/conf.d/99-bbb-server-names.conf <<'EOF'
+server_names_hash_bucket_size 128;
+server_names_hash_max_size 1024;
+EOF
 
-[ -n "$HOSTNAME_FQDN" ] && [ -n "$LE_EMAIL" ] || die 'FQDN and Let’s Encrypt email are required.'
+# Read deployment values from a root-only .env file stored beside this script.
+# This intentionally avoids secret values in shell history or the script source.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${BBB_ENV_FILE:-$SCRIPT_DIR/.env}"
+[ -f "$ENV_FILE" ] || die "Configuration file not found: $ENV_FILE"
+[ "$(stat -c '%U' "$ENV_FILE")" = 'root' ] || die "$ENV_FILE must be owned by root."
+[ "$(stat -c '%a' "$ENV_FILE")" = '600' ] || die "$ENV_FILE must have permissions 600 (run: chmod 600 $ENV_FILE)."
+
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+HOSTNAME_FQDN="${BBB_HOSTNAME:-}"
+LE_EMAIL="${BBB_LE_EMAIL:-}"
+RD_URL="${RD_URL:-}"
+RD_USER="${RD_USER:-}"
+RD_PASS="${RD_PASS:-}"
+RD_TARGET="${RD_TARGET:-}"
+RECORDING_PATH="${RECORDING_PATH:-}"
+
+[ -n "$HOSTNAME_FQDN" ] && [ -n "$LE_EMAIL" ] || die 'BBB_HOSTNAME and BBB_LE_EMAIL are required in .env.'
 [ -n "$RD_URL" ] && [ -n "$RD_USER" ] && [ -n "$RD_PASS" ] && [ -n "$RD_TARGET" ] || \
-  die 'All SURF Research Drive values are required.'
+  die 'RD_URL, RD_USER, RD_PASS and RD_TARGET are required in .env.'
 
 RECORDING_OPTION=()
-if [[ "$USE_RECORDING_VOLUME" =~ ^[Yy]$ ]]; then
-  read -r -p 'Mounted recording-volume path (for example /mnt/bbb): ' RECORDING_PATH
+if [ -n "$RECORDING_PATH" ]; then
   [ -d "$RECORDING_PATH" ] && mountpoint -q "$RECORDING_PATH" || \
     die "$RECORDING_PATH is not a mounted directory. Mount the SRC data volume first."
   RECORDING_OPTION=(-m "$RECORDING_PATH")
@@ -400,7 +423,17 @@ PUBLIC_IP="$(curl --fail --silent --show-error --max-time 15 https://ifconfig.me
 [ "$DNS_IP" = "$PUBLIC_IP" ] || die "DNS resolves $HOSTNAME_FQDN to $DNS_IP, but this VM presents $PUBLIC_IP. Correct the SRC public-IP/NAT or DNS configuration."
 
 LISTENERS="$(ss -ltnpH '( sport = :80 or sport = :443 )' || true)"
-[ -z "$LISTENERS" ] || die "TCP 80 or 443 is already in use. Use a clean dedicated VM. Current listeners:\n$LISTENERS"
+if [ -n "$LISTENERS" ]; then
+  # A previous interrupted BBB attempt can already have installed its Nginx site.
+  # Stop only that Nginx instance so bbb-install can complete its own setup.
+  if printf '%s\n' "$LISTENERS" | grep -q 'nginx' && \
+     [ -e /etc/nginx/sites-available/bigbluebutton ]; then
+    log 'Detected Nginx from an earlier incomplete BBB installation; stopping it before retrying.'
+    systemctl stop nginx
+  else
+    die "TCP 80 or 443 is already in use. Use a clean dedicated VM. Current listeners:\n$LISTENERS"
+  fi
+fi
 
 log 'Downloading the official, version-pinned BBB installer.'
 curl --fail --location --silent --show-error \
@@ -502,34 +535,60 @@ nano create_BBB+greenlightv3+rclone.sh
 
 1. Kopieer de **volledige** scriptcode hierboven naar Nano.
 2. Sla op met `Ctrl+O`, druk op `Enter`, en sluit Nano met `Ctrl+X`.
-3. Controleer eerst de Bash-syntaxis; er mag geen uitvoer verschijnen:
+3. Maak daarna in **dezelfde map** een geheim `.env`-bestand. Dit bevat uw implementatiegegevens en wordt niet gecommit naar Git:
 
    ```bash
+   nano .env
+   ```
+
+4. Voeg het onderstaande voorbeeld toe, vervang uitsluitend `VUL_HIER_IN` door de eigen waarden en laat `RECORDING_PATH` leeg wanneer geen apart SRC-opnamevolume is gemount:
+
+   ```bash
+   BBB_HOSTNAME='bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl'
+   BBB_LE_EMAIL='aihubpilot@hr.nl'
+
+   # Password-protected publieke Research Drive-deel-link:
+   RD_URL='https://hr.data.surf.nl/public.php/webdav/'
+   RD_USER='MR7Qw6nPRDbepKF'
+   RD_PASS='VUL_HIER_HET_DEEL_LINK_WACHTWOORD_IN'
+   RD_TARGET='.'
+
+   # Leeg laten zonder vooraf gemount SRC-opnamevolume.
+   RECORDING_PATH=''
+   ```
+
+   Sla op met `Ctrl+O`, druk op `Enter`, en sluit Nano met `Ctrl+X`.
+
+5. Beveilig het configuratiebestand en controleer eerst de Bash-syntaxis. De syntaxcontrole geeft bij succes geen uitvoer:
+
+   ```bash
+   chown root:root .env
+   chmod 600 .env
    bash -n create_BBB+greenlightv3+rclone.sh
    ```
 
-4. Maak het script uitvoerbaar en start het interactief:
+6. Maak het script uitvoerbaar en voer het uit:
 
    ```bash
    chmod 700 create_BBB+greenlightv3+rclone.sh
    sudo ./create_BBB+greenlightv3+rclone.sh
    ```
 
-Het script vraagt interactief om de FQDN-, Let's Encrypt- en Research Drive-gegevens. Hierdoor komen WebDAV-geheimen niet in de shellhistorie, de scriptbron of de repository terecht.
+Het script leest de waarden vervolgens uit `.env`; er verschijnen geen interactieve vragen en het WebDAV-wachtwoord komt niet in de shellhistorie of de scriptbron terecht. Start het script nooit met `source .env` en commit `.env` nooit naar Git.
 
-### De rclone/Research Drive-vragen invullen
+### De rclone/Research Drive-waarden in `.env`
 
 Het script configureert rclone automatisch; u hoeft **niet** vooraf `rclone config` uit te voeren en u hoeft Research Drive **niet** via `rclone mount` te koppelen. BBB verwerkt opnames op de lokale VM-schijf en de post-publish hook gebruikt vervolgens `rclone copy` om alleen volledig gepubliceerde opnames te exporteren. Dit is betrouwbaarder dan een WebDAV-mount gebruiken als actieve BBB-opslag.
 
 Maak vóór uitvoering in de Research Drive-webinterface afzonderlijke **WebDAV credentials**. Gebruik niet uw normale Research Drive-wachtwoord als de interface aparte WebDAV-gegevens aanbiedt. Een browser-share-link, bijvoorbeeld `https://hr.data.surf.nl/s/<deelcode>`, is uitsluitend voor browsers en mag niet bij een scriptprompt worden ingevuld.
 
-| Scriptprompt | Waarde voor deze HR Research Drive-omgeving |
+| `.env`-variabele | Waarde voor deze HR Research Drive-omgeving |
 |---|---|
-| `SURF Research Drive WebDAV URL` | `https://hr.data.surf.nl/remote.php/webdav/` |
-| `SURF Research Drive WebDAV username` | De bij Research Drive aangemaakte **WebDAV-gebruikersnaam** |
-| `SURF Research Drive app password` | Het bijbehorende **WebDAV-wachtwoord**; de terminal toont tijdens typen niets, dat is normaal |
-| `SURF Research Drive folder for BBB recordings` | Het pad vanaf de Research Drive-root, bijvoorbeeld `EXPERTISE_TEAM_USE_CASE_CODE_2026 (Projectfolder)/BBBV04_RECORDINGS` |
-| `Use a separately mounted recording volume? [y/N]` | `N`, tenzij u vooraf een apart SRC-volume hebt gemount, bijvoorbeeld op `/mnt/bbb` |
+| `RD_URL` | `https://hr.data.surf.nl/remote.php/webdav/` |
+| `RD_USER` | De bij Research Drive aangemaakte **WebDAV-gebruikersnaam** |
+| `RD_PASS` | Het bijbehorende **WebDAV-wachtwoord** |
+| `RD_TARGET` | Het pad vanaf de Research Drive-root, bijvoorbeeld `EXPERTISE_TEAM_USE_CASE_CODE_2026 (Projectfolder)/BBBV04_RECORDINGS` |
+| `RECORDING_PATH` | Leeg (`''`), tenzij u vooraf een apart SRC-volume hebt gemount, bijvoorbeeld op `/mnt/bbb` |
 
 #### Alternatief voorbeeld: password-protected publieke deel-link
 
@@ -537,15 +596,15 @@ Gebruik bij voorkeur afzonderlijke WebDAV credentials met schrijfrechten. Wannee
 
 Voor een deel-link in de vorm `https://hr.data.surf.nl/s/MR7Qw6nPRDbepKF` gebruikt u bij het script de volgende waarden. Vul nooit de browserlink zelf in bij de WebDAV-URL.
 
-| Scriptprompt | Voorbeeldwaarde voor een publieke deel-link |
+| `.env`-variabele | Voorbeeldwaarde voor een publieke deel-link |
 |---|---|
-| `BigBlueButton FQDN` | `bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl` |
-| `Let's Encrypt email address` | Het functionele beheeradres, bijvoorbeeld `aihubpilot@hr.nl` |
-| `SURF Research Drive WebDAV URL` | `https://hr.data.surf.nl/public.php/webdav/` |
-| `SURF Research Drive WebDAV username` | `MR7Qw6nPRDbepKF` — het token, dus het deel na `/s/` in de deel-link |
-| `SURF Research Drive app password` | Het wachtwoord dat op deze **deel-link** is ingesteld; bij invoer toont de terminal geen tekens |
-| `SURF Research Drive folder for BBB recordings` | `.` — de root van de gedeelde map; voer geen bovenliggende Research Drive-paden in |
-| `Use a separately mounted recording volume? [y/N]` | `N`, tenzij een apart SRC-volume vooraf is gemount |
+| `BBB_HOSTNAME` | `bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl` |
+| `BBB_LE_EMAIL` | Het functionele beheeradres, bijvoorbeeld `aihubpilot@hr.nl` |
+| `RD_URL` | `https://hr.data.surf.nl/public.php/webdav/` |
+| `RD_USER` | `MR7Qw6nPRDbepKF` — het token, dus het deel na `/s/` in de deel-link |
+| `RD_PASS` | Het wachtwoord dat op deze **deel-link** is ingesteld |
+| `RD_TARGET` | `.` — de root van de gedeelde map; voer geen bovenliggende Research Drive-paden in |
+| `RECORDING_PATH` | Leeg (`''`), tenzij een apart SRC-volume vooraf is gemount |
 
 Bij dit voorbeeld is de gedeelde rootmap al `BBBV04_RECORDINGS`; de post-publish hook kopieert opnames daarom naar `BBBV04_RECORDINGS/<format>/<meeting-id>`. Als de scriptverbindingstest faalt, controleer eerst het deel-token, het deel-linkwachtwoord en dat de deel-link upload-/bewerkrechten heeft. Gebruik daarna zo nodig de voorkeursmethode met afzonderlijke WebDAV credentials en schrijfrechten op de doelmap.
 
@@ -719,6 +778,7 @@ Neem geen WebDAV-geheimen op in shellcommando's, Docker Compose-bestanden of dez
 | Symptoom | Controleer eerst | Veilige volgende stap |
 |---|---|---|
 | Let's Encrypt faalt | A-record, publiek IP, TCP 80, geen proces op 80/443 | Corrigeer DNS/firewall; herhaal daarna de officiële installatieopdracht |
+| Nginx meldt `could not build server_names_hash` | Lange BBB-hostnaam overschrijdt Nginx' standaard hashgrootte | Maak `/etc/nginx/conf.d/99-bbb-server-names.conf` met `server_names_hash_bucket_size 128;` en `server_names_hash_max_size 1024;`, valideer met `nginx -t`, start Nginx opnieuw en herhaal het script |
 | Website opent niet | SRC security group, UFW, Nginx status, certificaat | `sudo bbb-conf --status`, `sudo systemctl status nginx --no-pager` |
 | Website opent, maar geen audio/video | 3478 TCP/UDP, UDP 16384–32768, NAT/public IP | Test extern netwerk en bekijk `sudo bbb-conf --check` |
 | Greenlight werkt niet | Containerstatus en logs | `sudo docker ps`; daarna `sudo docker logs --tail 100 greenlight-v3` |
