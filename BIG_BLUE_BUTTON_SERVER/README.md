@@ -124,6 +124,50 @@ apt update && apt -y full-upgrade
 reboot
 ```
 
+### Uitleg: update de nieuwe VM vóór de BBB-installatie
+
+#### 1. `sudo -i` — beheerder (`root`) worden
+
+```bash
+sudo -i
+```
+
+Dit wisselt van de normale SSH-gebruiker naar de Linux-beheerder `root`. De volgende installatie- en updatecommando's mogen alleen als beheerder worden uitgevoerd. De terminalprompt verandert meestal van `$` naar `#`, bijvoorbeeld:
+
+```text
+ubuntu@bbbrclone:~$ sudo -i
+root@bbbrclone:~#
+```
+
+#### 2. `apt update && apt -y full-upgrade` — Ubuntu bijwerken
+
+```bash
+apt update && apt -y full-upgrade
+```
+
+Dit doet twee dingen:
+
+1. `apt update` haalt de actuele lijst met beschikbare Ubuntu-pakketten en beveiligingsupdates op.
+2. `&&` betekent: voer de update-installatie alleen uit wanneer de vorige stap gelukt is.
+3. `apt -y full-upgrade` installeert alle beschikbare systeem- en beveiligingsupdates. De optie `-y` beantwoordt installatievragen automatisch met **yes**.
+
+Hierdoor kan ook een nieuwe Linux-kernel worden geïnstalleerd. Wacht tot de opdracht klaar is en controleer dat er geen foutmelding is.
+
+#### 3. `reboot` — VM opnieuw opstarten
+
+```bash
+reboot
+```
+
+Hiermee start de SRC-VM opnieuw op zodat een eventuele nieuwe kernel en andere systeemupdates werkelijk actief worden. Uw SSH-verbinding wordt direct gesloten; dat is verwacht gedrag, geen fout.
+
+Wacht na `reboot` enkele minuten tot de VM weer beschikbaar is. Maak dan vanaf uw eigen computer opnieuw verbinding met hetzelfde SSH-commando en herhaal `sudo -i` voordat u verdergaat:
+
+```bash
+ssh <beheerder>@<publiek-ip>
+sudo -i
+```
+
 Log daarna opnieuw in als beheerder en controleer de basisvoorwaarden:
 
 ```bash
