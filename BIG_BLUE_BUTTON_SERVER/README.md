@@ -134,6 +134,43 @@ curl -4 https://ifconfig.me
 
 De twee uitvoerwaarden moeten exact hetzelfde publieke IPv4-adres zijn. Pas wanneer dit klopt, mogen de Data Scientist en het installatiescript verdergaan.
 
+#### Voorbeeld: geslaagde DNS- en public-IP-controle
+
+Voor een workspace `bbbtestrfvdw` met het publieke SRC-adres `145.38.187.67` ziet de controle er als volgt uit.
+
+1. Controleer eerst op uw eigen Windows-computer in PowerShell:
+
+   ```powershell
+   nslookup bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl
+   ```
+
+   In de uitvoer moet de naam naar het publieke VM-adres verwijzen:
+
+   ```text
+   Name:    bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl
+   Address: 145.38.187.67
+   ```
+
+   De regel `Server: UnKnown` bij uw lokale DNS-resolver is niet relevant, zolang het antwoord onder **Non-authoritative answer** het juiste IP-adres toont.
+
+2. Meld daarna via SSH aan op diezelfde nieuwe Ubuntu 24.04-VM, word `root` met `sudo -i`, en voer beide regels in één keer uit:
+
+   ```bash
+   dig +short A bbbtestrfvdw.src-happy-frien.src.surf-hosted.nl
+   curl -4 https://ifconfig.me
+   ```
+
+   De verwachte uitvoer is tweemaal hetzelfde adres:
+
+   ```text
+   145.38.187.67
+   145.38.187.67
+   ```
+
+   `curl` plaatst soms geen lege regel achter het IP-adres; een prompt zoals `145.38.187.67root@bbbtestrfvdw:~#` is daarom normaal en betekent niet dat de controle is mislukt.
+
+3. Wanneer beide controles het publieke IP-adres van de nieuwe VM tonen, zijn DNS en de SRC-public-IP/NAT-koppeling gereed. Ga dan verder met [het automatische installatiescript](#3-automatisch-installatiescript-create_bbbgreenlightv3rclonesh). Wijst één waarde naar een ander adres, stop dan en corrigeer eerst het DNS A-record of de SRC-public-IP-koppeling.
+
 Voeg alleen een AAAA-record toe als de VM daadwerkelijk publiek via IPv6 bereikbaar is. Verlaag desgewenst de DNS-TTL vóór een migratie, maar wijzig het record niet tijdens de installatie.
 
 ### Vereiste inkomende regels
@@ -161,6 +198,9 @@ Meld aan via SSH en vervang de voorbeeldwaarden:
 ```bash
 ssh <beheerder>@<publiek-ip>
 sudo -i
+```
+
+```bash
 apt update && apt -y full-upgrade
 reboot
 ```
