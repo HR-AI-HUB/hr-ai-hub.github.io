@@ -13,7 +13,7 @@ Deze handleiding beschrijft een herhaalbare, productiegerichte installatie van *
 3. [SURF Research Cloud voorbereiden](#surf-research-cloud-voorbereiden)
 4. [DNS, firewall en netwerk](#dns-firewall-en-netwerk)
 5. [VM voorbereiden](#vm-voorbereiden)
-6. [BBB en Greenlight installeren](#bbb-en-greenlight-installeren)
+6. [Automatisch installatiescript](#3-automatisch-installatiescript-create_bbbgreenlightv3rclonesh)
 7. [Eerste configuratie](#eerste-configuratie)
 8. [Functionele acceptatietest](#functionele-acceptatietest)
 9. [Beheer, updates en herstel](#beheer-updates-en-herstel)
@@ -169,45 +169,219 @@ Pas daarna de BBB-installatie aan met `-m /mnt/bbb`. Het script koppelt dan `/va
 
 ---
 
-## BBB en Greenlight installeren
+## 3. Automatisch Installatiescript (`create_BBB+greenlightv3+rclone.sh`)
 
-1. Kies een definitief FQDN, bijvoorbeeld `bbb.example.org`. Een naamswijziging achteraf betekent certificaat- en configuratiewerk.
-2. Controleer DNS en poorten 80/443 van buitenaf.
-3. Download eerst het **versiegebonden** officiële script, inspecteer desgewenst de inhoud, en voer het daarna uit. Installeer geen los Docker Compose-project naast BBB.
+Het onderstaande script installeert **BigBlueButton 4.0**, **Greenlight v3** en een veilige **rclone/WebDAV-koppeling met SURF Research Drive**. Daarnaast plaatst het een BBB *post-publish hook*: zodra BBB een opname heeft gepubliceerd, kopieert die hook de gepubliceerde opname naar de gekozen SURF Research Drive-map.
 
-Zonder apart opnamevolume:
+Het script is bewust bedoeld voor een **nieuwe, dedicated Ubuntu 24.04-VM**. Het verwijdert of stopt geen bestaande webservers, containers of processen. Is TCP 80 of 443 al bezet, dan stopt het met een foutmelding. Dat voorkomt dat een bestaande applicatie onbedoeld wordt beschadigd.
 
-```bash
-FQDN='bbb.example.org'
-LE_EMAIL='servicebeheer@example.org'
+> **Vooraf gereedmaken:** volg eerst [SURF Research Cloud voorbereiden](#surf-research-cloud-voorbereiden), [DNS, firewall en netwerk](#dns-firewall-en-netwerk) en [VM voorbereiden](#vm-voorbereiden). In het bijzonder moeten het FQDN, de SRC-firewall en TCP 80/443 al werken. Voor automatische export zijn de exacte SURF Research Drive **WebDAV-URL**, een serviceaccount-/app-wachtwoord en het doelpad nodig. Vraag deze gegevens op via het project- of SURF Research Drive-beheer; raadpleeg geen oude voorbeeldwaarde zoals `https://surf.nl`.
 
-curl -fL https://raw.githubusercontent.com/bigbluebutton/bbb-install/v4.0.x-release/bbb-install.sh \
-  -o bbb-install.sh
-less bbb-install.sh
-sudo bash bbb-install.sh -v noble-400 -s "$FQDN" -e "$LE_EMAIL" -g
-```
-
-Met een vooraf gemount persistent volume:
+### Het script
 
 ```bash
-sudo bash bbb-install.sh -v noble-400 -s "$FQDN" -e "$LE_EMAIL" -g -m /mnt/bbb
+#!/usr/bin/env bash
+# ==============================================================================
+# Script name: create_BBB+greenlightv3+rclone.sh
+# Purpose: Install BigBlueButton 4.0 + Greenlight v3 on a clean Ubuntu 24.04 VM
+#          and export published recordings to SURF Research Drive through rclone.
+# Usage:   sudo ./create_BBB+greenlightv3+rclone.sh
+# ==============================================================================
+
+set -Eeuo pipefail
+
+BBB_VERSION='noble-400'
+BBB_INSTALL_BRANCH='v4.0.x-release'
+INSTALLER='/root/bbb-install.sh'
+RCLONE_CONFIG='/etc/rclone/rclone.conf'
+RCLONE_REMOTE_FILE='/etc/bigbluebutton/rclone-recordings-remote'
+POST_PUBLISH_DIR='/usr/local/bigbluebutton/core/scripts/post_publish'
+POST_PUBLISH_SCRIPT="$POST_PUBLISH_DIR/post_publish_rclone.rb"
+
+log()  { printf '[+] %s\n' "$*"; }
+die()  { printf '[-] %s\n' "$*" >&2; exit 1; }
+trap 'die "Installation stopped at line $LINENO. Review the message above; do not rerun until it is resolved."' ERR
+
+[ "${EUID}" -eq 0 ] || die 'Run this script as root: sudo ./create_BBB+greenlightv3+rclone.sh'
+. /etc/os-release
+[ "${ID:-}" = 'ubuntu' ] && [ "${VERSION_ID:-}" = '24.04' ] || \
+  die "Ubuntu 24.04 is required (found ${PRETTY_NAME:-unknown})."
+[ "$(uname -m)" = 'x86_64' ] || die 'A 64-bit x86_64 VM is required.'
+
+read -r -p 'BigBlueButton FQDN (for example bbb.example.org): ' HOSTNAME_FQDN
+read -r -p "Let's Encrypt email address: " LE_EMAIL
+read -r -p 'SURF Research Drive WebDAV URL: ' RD_URL
+read -r -p 'SURF Research Drive WebDAV username: ' RD_USER
+read -r -s -p 'SURF Research Drive app password: ' RD_PASS
+echo
+read -r -p 'SURF Research Drive folder for BBB recordings (for example Project/BBB-recordings): ' RD_TARGET
+read -r -p 'Use a separately mounted recording volume? [y/N]: ' USE_RECORDING_VOLUME
+
+[ -n "$HOSTNAME_FQDN" ] && [ -n "$LE_EMAIL" ] || die 'FQDN and Let’s Encrypt email are required.'
+[ -n "$RD_URL" ] && [ -n "$RD_USER" ] && [ -n "$RD_PASS" ] && [ -n "$RD_TARGET" ] || \
+  die 'All SURF Research Drive values are required.'
+
+RECORDING_OPTION=()
+if [[ "$USE_RECORDING_VOLUME" =~ ^[Yy]$ ]]; then
+  read -r -p 'Mounted recording-volume path (for example /mnt/bbb): ' RECORDING_PATH
+  [ -d "$RECORDING_PATH" ] && mountpoint -q "$RECORDING_PATH" || \
+    die "$RECORDING_PATH is not a mounted directory. Mount the SRC data volume first."
+  RECORDING_OPTION=(-m "$RECORDING_PATH")
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update
+apt-get install -y ca-certificates curl dnsutils rclone
+
+DNS_IP="$(dig +short A "$HOSTNAME_FQDN" | tail -n 1)"
+PUBLIC_IP="$(curl --fail --silent --show-error --max-time 15 https://ifconfig.me)"
+[ -n "$DNS_IP" ] || die "No A record found for $HOSTNAME_FQDN. Create it and wait for DNS propagation."
+[ "$DNS_IP" = "$PUBLIC_IP" ] || die "DNS resolves $HOSTNAME_FQDN to $DNS_IP, but this VM presents $PUBLIC_IP. Correct the SRC public-IP/NAT or DNS configuration."
+
+LISTENERS="$(ss -ltnpH '( sport = :80 or sport = :443 )' || true)"
+[ -z "$LISTENERS" ] || die "TCP 80 or 443 is already in use. Use a clean dedicated VM. Current listeners:\n$LISTENERS"
+
+log 'Downloading the official, version-pinned BBB installer.'
+curl --fail --location --silent --show-error \
+  "https://raw.githubusercontent.com/bigbluebutton/bbb-install/$BBB_INSTALL_BRANCH/bbb-install.sh" \
+  -o "$INSTALLER"
+chmod 700 "$INSTALLER"
+
+log 'Installing BigBlueButton and Greenlight. The installer configures UFW; do not use -W.'
+bash "$INSTALLER" -v "$BBB_VERSION" -s "$HOSTNAME_FQDN" -e "$LE_EMAIL" -g "${RECORDING_OPTION[@]}"
+
+systemctl is-active --quiet nginx || die 'Nginx is not active after installation.'
+# Store the rclone secret only in a root-owned configuration file. rclone obscures
+# the password; this is not encryption, therefore filesystem permissions remain vital.
+install -d -m 0750 -o root -g bigbluebutton /etc/rclone
+OBSCURED_RD_PASS="$(rclone obscure "$RD_PASS")"
+umask 027
+cat > "$RCLONE_CONFIG" <<EOF
+[research-drive]
+type = webdav
+url = $RD_URL
+vendor = nextcloud
+user = $RD_USER
+pass = $OBSCURED_RD_PASS
+EOF
+chown root:bigbluebutton "$RCLONE_CONFIG"
+chmod 0640 "$RCLONE_CONFIG"
+
+# This file contains no credential. A separate file prevents a remote path with
+# spaces from being interpolated into the Ruby hook source.
+install -d -m 0750 -o root -g bigbluebutton /etc/bigbluebutton
+printf 'research-drive:%s\n' "${RD_TARGET#/}" > "$RCLONE_REMOTE_FILE"
+chown root:bigbluebutton "$RCLONE_REMOTE_FILE"
+chmod 0640 "$RCLONE_REMOTE_FILE"
+
+log 'Testing the SURF Research Drive connection as the BBB service account.'
+sudo -u bigbluebutton rclone lsd "research-drive:${RD_TARGET#/}" --config "$RCLONE_CONFIG" >/dev/null
+
+install -d -m 0755 "$POST_PUBLISH_DIR"
+cat > "$POST_PUBLISH_SCRIPT" <<'RUBY'
+#!/usr/bin/ruby
+# Copies each published BBB recording to the configured SURF Research Drive path.
+require 'optimist'
+require File.expand_path('../../../lib/recordandplayback', __FILE__)
+
+opts = Optimist::options do
+  opt :meeting_id, 'Meeting id to archive', type: String
+  opt :format, 'Playback format name', type: String
+end
+meeting_id = opts[:meeting_id]
+format = opts[:format]
+abort 'Missing meeting id or playback format' if meeting_id.to_s.empty? || format.to_s.empty?
+abort 'Unsafe recording path' unless meeting_id.match?(/\A[[:alnum:]_.-]+\z/) && format.match?(/\A[[:alnum:]_.-]+\z/)
+
+logger = Logger.new('/var/log/bigbluebutton/rclone-post-publish.log', 'weekly')
+logger.level = Logger::INFO
+BigBlueButton.logger = logger
+published_dir = File.join('/var/bigbluebutton/published', format, meeting_id)
+remote_base = File.read('/etc/bigbluebutton/rclone-recordings-remote', encoding: 'UTF-8').strip
+abort 'No rclone remote destination configured' if remote_base.empty?
+
+unless File.directory?(published_dir)
+  logger.warn("Published directory not found: #{published_dir}")
+  exit 1
+end
+
+remote_dir = "#{remote_base}/#{format}/#{meeting_id}"
+logger.info("Copying #{published_dir} to #{remote_dir}")
+success = system('rclone', 'copy', published_dir, remote_dir,
+                 '--config', '/etc/rclone/rclone.conf',
+                 '--transfers', '4', '--checkers', '8', '--retries', '3',
+                 '--log-file', '/var/log/bigbluebutton/rclone-copy.log',
+                 '--log-level', 'INFO')
+logger.info("SURF Research Drive copy completed for #{meeting_id}") if success
+logger.error("SURF Research Drive copy failed for #{meeting_id}") unless success
+exit(success ? 0 : 1)
+RUBY
+chown root:bigbluebutton "$POST_PUBLISH_SCRIPT"
+chmod 0750 "$POST_PUBLISH_SCRIPT"
+touch /var/log/bigbluebutton/rclone-post-publish.log /var/log/bigbluebutton/rclone-copy.log
+chown bigbluebutton:bigbluebutton /var/log/bigbluebutton/rclone-post-publish.log /var/log/bigbluebutton/rclone-copy.log
+chmod 0640 /var/log/bigbluebutton/rclone-post-publish.log /var/log/bigbluebutton/rclone-copy.log
+
+log 'Validating the BBB installation.'
+bbb-conf --check
+bbb-conf --status
+log "Installation complete. Open https://$HOSTNAME_FQDN and create the Greenlight administrator as described below."
+log 'Run a short recorded meeting to verify the post-publish copy before relying on the export.'
 ```
 
-Gebruik `-g` om Greenlight v3 mee te installeren. Laat de standaard UFW-configuratie van het script actief; gebruik `-W` alleen wanneer een aantoonbaar gelijkwaardige, beheerde hostfirewall al aanwezig is. De verouderde optie `-w` is niet nodig.
+### Aanmaken en activeren van het script
 
-Het script kan een paar minuten duren. Onderbreek het niet en voer niet tegelijkertijd eigen Nginx-, Apache-, Docker- of Certbot-commando's uit.
+Gebruik een gewone beheerder met sudo-rechten. Voer de stappen via SSH uit op de SRC-VM:
 
-### Installatie verifiëren
+```bash
+mkdir -p ~/bbb-install
+cd ~/bbb-install
+nano create_BBB+greenlightv3+rclone.sh
+```
+
+1. Kopieer de **volledige** scriptcode hierboven naar Nano.
+2. Sla op met `Ctrl+O`, druk op `Enter`, en sluit Nano met `Ctrl+X`.
+3. Controleer eerst de Bash-syntaxis; er mag geen uitvoer verschijnen:
+
+   ```bash
+   bash -n create_BBB+greenlightv3+rclone.sh
+   ```
+
+4. Maak het script uitvoerbaar en start het interactief:
+
+   ```bash
+   chmod 700 create_BBB+greenlightv3+rclone.sh
+   sudo ./create_BBB+greenlightv3+rclone.sh
+   ```
+
+Het script vraagt interactief om de FQDN-, Let's Encrypt- en Research Drive-gegevens. Hierdoor komen WebDAV-geheimen niet in de shellhistorie, de scriptbron of de repository terecht. Gebruik in SURF Research Drive een projectserviceaccount of app-wachtwoord met uitsluitend toegang tot de beoogde opnamemap.
+
+### Wat het script configureert
+
+| Onderdeel | Resultaat |
+|---|---|
+| BBB + Greenlight | Officiële BBB 4.0-installatie met Greenlight v3 via `-g` |
+| TLS en firewall | Let's Encrypt via het FQDN en de door het officiële script ingestelde UFW-regels |
+| Opnameopslag | Optioneel `-m <mountpoint>` voor een vooraf gekoppeld SRC-volume |
+| rclone | WebDAV remote `research-drive`, in `/etc/rclone/rclone.conf` met `root:bigbluebutton` en modus `0640` |
+| Automatische export | Uitvoerbare BBB post-publish Ruby hook die iedere gepubliceerde opname naar `<Research-Drive-map>/<format>/<meeting-id>` kopieert |
+| Logbestanden | `/var/log/bigbluebutton/rclone-post-publish.log` en `/var/log/bigbluebutton/rclone-copy.log` |
+
+### Eerste validatie van rclone en opname-export
+
+Het script test alleen of de doelmap bereikbaar is. Valideer daarna de complete keten met een korte testopname:
 
 ```bash
 sudo bbb-conf --check
 sudo bbb-conf --status
-sudo ufw status verbose
-sudo docker ps --format 'table {{.Names}}\t{{.Status}}'
-sudo ss -lun | grep -E ':(3478|16384|32768)'
+sudo -u bigbluebutton rclone lsd 'research-drive:<uw-doelpad>' --config /etc/rclone/rclone.conf
+sudo tail -n 100 /var/log/bigbluebutton/rclone-post-publish.log
+sudo tail -n 100 /var/log/bigbluebutton/rclone-copy.log
 ```
 
-`bbb-conf --check` moet het FQDN als server URL tonen en eventuele waarschuwingen moeten zijn begrepen voordat gebruikers toegang krijgen. Controleer ook dat `https://bbb.example.org` een geldig certificaat biedt.
+Start vervolgens een Greenlight-kamer, neem ongeveer één minuut op, beëindig de bijeenkomst en wacht tot BBB de opname heeft gepubliceerd. Controleer zowel de playback in Greenlight als de nieuwe map in SURF Research Drive. Een geslaagde `rclone lsd` bewijst **niet** dat de post-publish hook is uitgevoerd.
+
+**Belangrijk:** `rclone obscure` maakt een wachtwoord slechts minder leesbaar; het is geen sterke versleuteling. Bescherm daarom de VM, de groep `bigbluebutton`, `/etc/rclone/rclone.conf` en VM-snapshots. Kopieer of commit dit bestand nooit.
 
 ---
 
