@@ -177,6 +177,42 @@ Het script is bewust bedoeld voor een **nieuwe, dedicated Ubuntu 24.04-VM**. Het
 
 > **Vooraf gereedmaken:** volg eerst [SURF Research Cloud voorbereiden](#surf-research-cloud-voorbereiden), [DNS, firewall en netwerk](#dns-firewall-en-netwerk) en [VM voorbereiden](#vm-voorbereiden). In het bijzonder moeten het FQDN, de SRC-firewall en TCP 80/443 al werken. Voor automatische export zijn de exacte SURF Research Drive **WebDAV-URL**, een serviceaccount-/app-wachtwoord en het doelpad nodig. Vraag deze gegevens op via het project- of SURF Research Drive-beheer; raadpleeg geen oude voorbeeldwaarde zoals `https://surf.nl`.
 
+### Verplichte SRC-instellingen vóór u het script uitvoert
+
+> **Stop hier als deze checklist niet volledig is afgerond.** Het script kan de SURF Research Cloud-security group, publieke IP-koppeling, DNS-zone of Research Drive-rechten niet voor u aanmaken. Configureer deze eerst in SRC; pas daarna mag de Data Scientist het script kopiëren of uitvoeren.
+
+De getoonde SRC-security group heeft momenteel de onderstaande uitgangssituatie. De bestaande regels voor TCP 80, 443 en 22 en alle uitgaande TCP/UDP-poorten zijn bruikbaar. De drie gemarkeerde BBB/WebRTC-regels ontbreken echter en moeten worden toegevoegd.
+
+| In screenshot aanwezige regel | Beoordeling voor BBB | Actie vóór installatie |
+|---|---|---|
+| `80/TCP`, inbound, `0.0.0.0/0` | Vereist voor Let's Encrypt | Behouden |
+| `443/TCP`, inbound, `0.0.0.0/0` | Vereist voor Greenlight en BBB HTTPS | Behouden |
+| `22/TCP`, inbound, `0.0.0.0/0` | Vereist voor SSH-beheer | Beperk vóór productie tot VPN- of vaste beheer-IP-ranges |
+| `1–65535/TCP` en `1–65535/UDP`, outbound | Voldoende voor pakketupdates, Let's Encrypt en rclone/Research Drive | Behouden |
+| `3389/TCP`, `7860/TCP`, `8080/TCP`, inbound | Niet nodig voor een dedicated Ubuntu BBB-VM | Verwijder deze publieke regels, tenzij een apart goedgekeurde dienst ze aantoonbaar nodig heeft |
+
+#### Voeg deze regels toe in **Security groups**
+
+Klik in SRC op het groene **+** naast **Security groups** en voeg **drie afzonderlijke inbound-regels** toe:
+
+| From port | To port | IP address(es) | Traffic | Protocol | Waarom vereist |
+|---:|---:|---|---|---|---|
+| 3478 | 3478 | `0.0.0.0/0` | `in` | `tcp` | TURN/STUN-fallback voor deelnemers achter beperkende firewalls |
+| 3478 | 3478 | `0.0.0.0/0` | `in` | `udp` | TURN/STUN en WebRTC-connectiviteit |
+| 16384 | 32768 | `0.0.0.0/0` | `in` | `udp` | BBB-media: audio, webcam en scherm delen |
+
+De SRC-cloudfirewall en de door BBB ingestelde VM-firewall moeten beide deze mediaregelingen doorlaten. Een werkende website op poort 443 is **geen** bewijs dat audio/video werkt: zonder UDP 3478 en UDP 16384–32768 mislukken WebRTC-sessies vaak.
+
+#### Vul vóór uitvoering deze gegevens in of verzamel ze
+
+1. **Dedicated SRC-VM:** schone Ubuntu Server 24.04 LTS, met minimaal 8 vCPU, 16 GB RAM en voldoende persistente opslag voor opnames.
+2. **Publieke netwerktoegang:** een publiek IPv4-adres of correct ingestelde SRC-NAT-koppeling naar deze VM.
+3. **Definitief FQDN:** bijvoorbeeld `bbbrclone.src-happy-frien.src.surf-hosted.nl`. Maak vooraf een DNS **A-record** dat naar het publieke IPv4-adres van deze VM verwijst. Dit wordt tijdens het script gecontroleerd; een mismatch stopt de installatie.
+4. **Let's Encrypt-e-mail:** een functioneel adres voor certificaatmeldingen.
+5. **SURF Research Drive:** de exacte WebDAV-URL, gebruikersnaam, app-/servicewachtwoord en doelmap. Gebruik een account met uitsluitend de noodzakelijke rechten op de doelmap en sla de waarden op in de projectwachtwoordkluis.
+6. **Optioneel opnamevolume:** als opnames niet op de systeemschijf mogen staan, koppel, formatteer en mount het SRC-volume vooraf, bijvoorbeeld op `/mnt/bbb`. De mount moet actief zijn voordat het script start.
+7. **Geen concurrerende webdienst:** TCP 80 en TCP 443 mogen op de VM niet door Apache, Nginx, Langflow, een reverse proxy of een andere container worden gebruikt.
+
 ### Het script
 
 ```bash
