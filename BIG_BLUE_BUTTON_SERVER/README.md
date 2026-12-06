@@ -64,13 +64,17 @@ Capaciteit hangt sterk af van webcams, gedeeld scherm, dial-in, opnames en gelij
 ## SURF Research Cloud voorbereiden
 
 1. Open in SRC de collaboration/projectomgeving die eigenaar van de dienst wordt.
-2. Maak een **nieuwe, dedicated Ubuntu 24.04 LTS VM** aan. Kies geen bestaande applicatiecatalogusimage en geen desktopimage.
-3. Kies ten minste de capaciteit uit de tabel hierboven. Kies bij voorkeur dedicated/compute-georiënteerde CPU-capaciteit wanneer die optie beschikbaar is.
-4. Koppel een persistent data volume als opnames langdurig bewaard worden. Noteer het device en stel in SRC in dat het volume bij een herstart behouden blijft.
-5. Ken een publiek IPv4-adres toe of leg de SRC-NAT/public-IP-koppeling vast. Een willekeurige SSH-bastion of alleen private toegang is onvoldoende voor externe deelnemers zonder aanvullende publieke ingress/TURN-architectuur.
-6. Voeg uitsluitend de publieke SSH-sleutels van beheerders toe. Schakel wachtwoord-login niet in om de eerste toegang makkelijk te maken.
-7. Maak of koppel een SRC security group/firewallprofiel met de regels uit de volgende sectie. Beperk SSH tot de beheer-IP-ranges van de organisatie of VPN.
-8. Leg vast wie VM-eigenaar, DNS-eigenaar, security-contact en backup-eigenaar is. Dit voorkomt dat certificaatvernieuwing, updates of incidentrespons blijven liggen.
+2. Open **Development** → **Catalog items** en gebruik het catalog item **`TINY-24.04-BBB-4.0`**. Dit is het goedgekeurde BBB-specifieke catalog item; gebruik niet het eerdere Flowise-, Langflow- of Traefik-catalog item.
+3. Maak vanuit **`TINY-24.04-BBB-4.0`** een **nieuwe, dedicated Ubuntu 24.04 LTS VM** aan. Kies geen bestaande applicatiecatalogusimage en geen desktopimage.
+4. Kies de grootte **8 Core – 64 GB RAM**. Dit voldoet ruim aan de BBB-minimumvereisten; kies geen kleiner profiel voor productie.
+5. Laat **Docker Environment** in het catalog item niet selecteren. De officiële BBB-installer installeert zelf de benodigde Docker-componenten; Flowise of Traefik mag niet worden meegeleverd.
+6. Koppel een persistent data volume als opnames langdurig bewaard worden. Noteer het device en stel in SRC in dat het volume bij een herstart behouden blijft.
+7. Ken een publiek IPv4-adres toe of leg de SRC-NAT/public-IP-koppeling vast. Een willekeurige SSH-bastion of alleen private toegang is onvoldoende voor externe deelnemers zonder aanvullende publieke ingress/TURN-architectuur.
+8. Voeg uitsluitend de publieke SSH-sleutels van beheerders toe. Schakel wachtwoord-login niet in om de eerste toegang makkelijk te maken.
+9. Maak of koppel een SRC security group/firewallprofiel met de regels uit de volgende sectie. Beperk SSH tot de beheer-IP-ranges van de organisatie of VPN.
+10. Leg vast wie VM-eigenaar, DNS-eigenaar, security-contact en backup-eigenaar is. Dit voorkomt dat certificaatvernieuwing, updates of incidentrespons blijven liggen.
+
+> **Verplichte cataloguskeuze:** gebruik alleen **`TINY-24.04-BBB-4.0`**. De catalogusomschrijving bevestigt Ubuntu 24.04 en een BBB-dedicated VM zonder Flowise, Traefik, Apache of andere reverse proxy. Controleer na het aanmaken alsnog op de VM dat `cat /etc/os-release` `VERSION_ID="24.04"` meldt en dat poort 80 en 443 nog niet in gebruik zijn.
 
 > De benaming en locatie van security groups verschilt per SRC-workspace en catalogusitem. Pas de regels toe in de SRC-netwerklaag **én** op de VM. Alleen UFW op de VM is niet genoeg wanneer de cloudfirewall UDP blokkeert.
 
@@ -78,22 +82,59 @@ Capaciteit hangt sterk af van webcams, gedeeld scherm, dial-in, opnames en gelij
 
 ## DNS, firewall en netwerk
 
-### DNS
+### DNS: maak eerst de workspace, daarna de domeinnaam
 
-Maak vóór de installatie:
+Een BBB-server heeft een vaste, publieke domeinnaam nodig. Die naam wordt niet automatisch door het installatiescript of door de catalogus gemaakt: hij is afhankelijk van de **nieuwe SRC-workspace** die u vanuit het catalog item aanmaakt.
+
+**Voorbeeld uit deze implementatie:**
+
+- Bestaande SRC Collaboration Organisation (CO): `src-happy-frien.src.surf-hosted.nl`
+- Nieuwe SRC-workspace voor de BBB-server: `bbbrclone`
+- Gewenste BBB-domeinnaam (FQDN): `bbbrclone.src-happy-frien.src.surf-hosted.nl`
+- Publiek IPv4-adres dat SRC aan de nieuwe workspace/VM toekent: `<publiek-IPv4-van-bbbrclone>`
+
+Maak, nadat de workspace **`bbbrclone`** is aangemaakt en een publiek IPv4-adres heeft, in de DNS-zone van de bestaande CO een DNS **A-record**:
+
+| DNS-veld | Waarde in dit voorbeeld |
+|---|---|
+| Naam / Host | `bbbrclone` |
+| Type | `A` |
+| Waarde / Target / Points to | `<publiek-IPv4-van-bbbrclone>` |
+| Volledige naam | `bbbrclone.src-happy-frien.src.surf-hosted.nl` |
+
+Het resultaat moet zijn:
 
 ```text
-bbb.example.org.   A      <publiek-IPv4-van-de-SRC-VM>
+bbbrclone.src-happy-frien.src.surf-hosted.nl  →  <publiek-IPv4-van-bbbrclone>
 ```
 
-Voeg alleen een AAAA-record toe als de VM daadwerkelijk publiek via IPv6 bereikbaar is. Controleer vanaf een extern netwerk (niet alleen vanaf de VM):
+Vervang voor een andere workspace alleen de naam en het IP-adres. Bijvoorbeeld: een workspace `bbbproject1` binnen dezelfde CO krijgt het FQDN `bbbproject1.src-happy-frien.src.surf-hosted.nl` en een A-record naar het publieke IP-adres van die nieuwe VM.
+
+Dit is essentieel omdat:
+
+- deelnemers de BBB-server via deze HTTPS-URL openen;
+- browsers zonder geldig HTTPS-certificaat geen microfoon- of cameratoegang geven;
+- Let's Encrypt de naam controleert voordat het een certificaat afgeeft; en
+- het installatiescript stopt als de naam naar een ander publiek IP-adres wijst dan de VM.
+
+#### Controle vóór het script wordt uitgevoerd
+
+Controleer vanaf uw eigen Windows-computer eerst of DNS naar het publieke IP-adres van de nieuwe workspace verwijst:
+
+```powershell
+nslookup bbbrclone.src-happy-frien.src.surf-hosted.nl
+```
+
+Het resultaat moet het publieke IPv4-adres van de nieuwe VM tonen. Controleer vervolgens op de Ubuntu-VM zelf:
 
 ```bash
-dig +short A bbb.example.org
+dig +short A bbbrclone.src-happy-frien.src.surf-hosted.nl
 curl -4 https://ifconfig.me
 ```
 
-Het A-record en het publieke adres moeten overeenkomen. Verlaag desgewenst de DNS-TTL vóór een migratie, maar wijzig het record niet tijdens de installatie.
+De twee uitvoerwaarden moeten exact hetzelfde publieke IPv4-adres zijn. Pas wanneer dit klopt, mogen de Data Scientist en het installatiescript verdergaan.
+
+Voeg alleen een AAAA-record toe als de VM daadwerkelijk publiek via IPv6 bereikbaar is. Verlaag desgewenst de DNS-TTL vóór een migratie, maar wijzig het record niet tijdens de installatie.
 
 ### Vereiste inkomende regels
 
