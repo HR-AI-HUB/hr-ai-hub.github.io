@@ -27,8 +27,9 @@ The shared folder is mounted at `/config/research-drive` in the browser editor. 
 
 ## Requirements
 
+- Use the designated existing SURF Research Cloud **Collaboration Organisation (CO)**. Create a new workspace within that CO, then create its Ubuntu VM from the mandatory catalog item **`TINY-24.04-BBB-4.0`**. In the SRC portal, open **Development -> Catalog items**, search for `TINY`, and select **`TINY-24.04-BBB-4.0`**. It provides the required Ubuntu 24.04 and Docker-enabled starting environment for this deployment.
 - The working standalone deployment from [README.md](README.md), located at `~/VSCode`.
-- Ubuntu 22.04 or later with `sudo` access.
+- `sudo` access on that Ubuntu VM.
 - A SURF Research Drive shared link such as `https://hr.data.surf.nl/s/SHARE_TOKEN`.
 - The link must grant **Upload and edit** (or equivalent) permission. A read-only link cannot be made writable by local configuration.
 - The share password, if the link is password protected.
@@ -36,7 +37,25 @@ The shared folder is mounted at `/config/research-drive` in the browser editor. 
 
 Do not use the browser share URL as the WebDAV endpoint. For a public shared link, rclone uses the documented public WebDAV endpoint and the token after `/s/` as its username.
 
-## 1. Prepare the deployment directory
+## 1. Create the SRC CO workspace and VM from the required catalog item
+
+1. Open the [SURF Research Cloud portal](https://portal.live.surfresearchcloud.nl/) and select the designated existing Collaboration Organisation (CO).
+2. Create a new workspace within that CO for the code-server and Research Drive integration.
+3. Select **Development -> Catalog items**.
+4. Search for `TINY`.
+5. Select **`TINY-24.04-BBB-4.0`**, whose subtitle identifies BigBlueButton 4.0, Greenlight v3, and SURF Research Drive.
+6. Create the Ubuntu VM in the CO workspace from this catalog item and add the required SSH keys, network rules, and persistent storage according to the project requirements.
+7. Connect to the new VM and verify the operating system and Docker availability before installing code-server:
+
+```bash
+cat /etc/os-release
+sudo docker info >/dev/null
+sudo docker compose version
+```
+
+Do not substitute one of the Docker Compose Langflow `TINY` catalog items. This guide requires **`TINY-24.04-BBB-4.0`** as its VM baseline.
+
+## 2. Prepare the deployment directory
 
 Run all commands in this section on the Ubuntu VM over SSH.
 
@@ -61,7 +80,7 @@ grep -E '^user_allow_other$' /etc/fuse.conf || \
   echo 'user_allow_other is not enabled yet; the setup command below will enable it.'
 ```
 
-## 2. Extend the private `.env`
+## 3. Extend the private `.env`
 
 The existing `~/VSCode/.env` already contains the code-server password and deployment values. Add the Research Drive settings below without removing existing lines.
 
@@ -103,7 +122,7 @@ For a public shared link in the form `https://hr.data.surf.nl/s/AbCd123`, rclone
 
 The share URL and password remain only in `.env`; they are not added to `docker-compose.yaml`, Git, or shell history.
 
-## 3. Create the rclone setup script
+## 4. Create the rclone setup script
 
 Create `~/VSCode/setup-research-drive.sh`:
 
@@ -205,7 +224,7 @@ The script validates that the shared link can be listed before creating and star
 
 > `rclone obscure` prevents accidental plaintext display in the rclone configuration; it is not encryption. Protect `.env`, `~/.config/rclone/research-drive.conf`, VM snapshots, and host access.
 
-## 4. Bind the mount into code-server
+## 5. Bind the mount into code-server
 
 Edit the existing `docker-compose.yaml`:
 
@@ -239,7 +258,7 @@ sudo docker compose ps
 
 Do not bind-mount the whole host home directory or the Docker socket into code-server.
 
-## 5. Verify read/write access
+## 6. Verify read/write access
 
 Verify the host mount first:
 
