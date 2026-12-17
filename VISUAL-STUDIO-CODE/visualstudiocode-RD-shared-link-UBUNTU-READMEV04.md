@@ -47,6 +47,8 @@ Do not use the browser share URL as the WebDAV endpoint. For a public shared lin
 6. Create the Ubuntu VM in the CO workspace from this catalog item and add the required SSH keys, network rules, and persistent storage according to the project requirements.
 7. Connect to the new VM and verify the operating system and Docker availability before installing code-server:
 
+![alt text](VERSION_VERIFICATION.png)
+
 ```bash
 cat /etc/os-release
 sudo docker info >/dev/null
