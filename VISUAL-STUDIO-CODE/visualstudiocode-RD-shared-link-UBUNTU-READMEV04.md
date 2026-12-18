@@ -2,7 +2,7 @@
 
 Version: V04 - 16 December 2026.
 
-This guide extends the standalone Dockerized code-server deployment in [README.md](README.md). It mounts one **write-enabled** SURF Research Drive public shared link on the Ubuntu host with `rclone`, then exposes that mount read/write in code-server.
+This is a self-contained deployment guide for Dockerized code-server on Ubuntu with one **write-enabled** SURF Research Drive public shared link. It builds code-server and its Caddy HTTPS proxy with Docker Compose, mounts the shared link on the Ubuntu host with `rclone`, and exposes that mount read/write in code-server.
 
 > Use a dedicated shared link or a dedicated service account with only the required project-folder permissions. A user who can log in to code-server can modify or delete files in the mounted shared folder.
 
@@ -15,7 +15,7 @@ SURF Research Drive shared link with edit permission
         v
 rclone mount service on the Ubuntu VM
         |
-        | ~/VSCode/research-drive (FUSE mount)
+        | /srv/code-server/research-drive (FUSE mount)
         v
 Docker Compose bind mount
         |
@@ -23,17 +23,16 @@ Docker Compose bind mount
 /config/research-drive in code-server
 ```
 
-The shared folder is mounted at `/config/research-drive` in the browser editor. The existing local code-server workspace remains `/config/workspace`.
+The shared folder is mounted at `/config/research-drive` in the browser editor. The existing local code-server workspace remains `/config/workspace`. A dedicated non-login Linux account named `codeserver` owns the mount and runs code-server's file operations; it is not tied to an individual administrator's SSH account.
 
 ## Requirements
 
 - Use the designated existing SURF Research Cloud **Collaboration Organisation (CO)**. Create a new workspace within that CO, then create its Ubuntu VM from the mandatory catalog item **`TINY-24.04-BBB-4.0`**. In the SRC portal, open **Development -> Catalog items**, search for `TINY`, and select **`TINY-24.04-BBB-4.0`**. It provides the required Ubuntu 24.04 and Docker-enabled starting environment for this deployment.
-- The working standalone deployment from [README.md](README.md), located at `~/VSCode`.
 - `sudo` access on that Ubuntu VM.
 - A SURF Research Drive shared link such as `https://hr.data.surf.nl/s/SHARE_TOKEN`.
 - The link must grant **Upload and edit** (or equivalent) permission. A read-only link cannot be made writable by local configuration.
 - The share password, if the link is password protected.
-- Enough local disk space for rclone's VFS cache. The defaults below reserve the cache beneath `~/VSCode/rclone-cache`.
+- Enough local disk space for rclone's VFS cache. The defaults below reserve the cache beneath `/srv/code-server/rclone-cache`.
 
 Do not use the browser share URL as the WebDAV endpoint. For a public shared link, rclone uses the documented public WebDAV endpoint and the token after `/s/` as its username.
 
@@ -62,9 +61,11 @@ Do not substitute one of the Docker Compose Langflow `TINY` catalog items. This 
 Run all commands in this section on the Ubuntu VM over SSH.
 
 ```bash
+mkdir -p ~/VSCode
 cd ~/VSCode
-mkdir -p research-drive rclone-cache
-chmod 700 research-drive rclone-cache
+sudo install -d -o root -g root -m 0755 /srv/code-server
+sudo install -d -o codeserver -g codeserver -m 0700 \
+  /srv/code-server/research-drive /srv/code-server/rclone-cache
 ```
 
 Install rclone and FUSE:
@@ -75,20 +76,33 @@ sudo apt-get install -y rclone fuse3
 rclone version
 ```
 
-Confirm that the SSH user can use FUSE:
+Create and verify the dedicated service account before creating its directories:
+
+```bash
+if ! id codeserver >/dev/null 2>&1; then
+  sudo useradd --system --create-home --home-dir /var/lib/code-server \
+    --shell /usr/sbin/nologin codeserver
+fi
+id codeserver
+```
+
+If `codeserver` did not exist, run the directory command again after this command. The expected account has a numeric UID and GID but no SSH login shell.
+
+Confirm that FUSE permits a controlled non-root service mount with `--allow-other`:
 
 ```bash
 grep -E '^user_allow_other$' /etc/fuse.conf || \
   echo 'user_allow_other is not enabled yet; the setup command below will enable it.'
 ```
 
-## 3. Extend the private `.env`
+## 3. Extend the root-owned private `.env`
 
-The existing `~/VSCode/.env` already contains the code-server password and deployment values. Add the Research Drive settings below without removing existing lines.
+The existing `~/VSCode/.env` is replaced by a root-owned deployment configuration. It contains the browser password and Research Drive credentials, so neither the `codeserver` account nor browser users can read it. Because `~/VSCode` is writable by the SSH administrator, `sudoedit` correctly refuses to edit files there. Create the root-owned file and edit it as root instead:
 
 ```bash
 cd ~/VSCode
-nano .env
+sudo install -o root -g root -m 600 /dev/null .env
+sudo nano .env
 ```
 
 Add these values, replacing the token and password. Keep `RD_PASSWORD` empty only when the share has no password.
@@ -98,18 +112,19 @@ Add these values, replacing the token and password. Keep `RD_PASSWORD` empty onl
 RD_SHARED_LINK='https://hr.data.surf.nl/s/REPLACE_WITH_SHARE_TOKEN'
 RD_PASSWORD='REPLACE_WITH_THE_SHARE_PASSWORD'
 
-# rclone mount behaviour and the host-side cache location.
-RD_MOUNT_DIR='/home/REPLACE_WITH_YOUR_LINUX_USER/VSCode/research-drive'
-RD_CACHE_DIR='/home/REPLACE_WITH_YOUR_LINUX_USER/VSCode/rclone-cache'
+# Dedicated service account and host-side rclone paths.
+CODE_SERVER_USER='codeserver'
+RD_MOUNT_DIR='/srv/code-server/research-drive'
+RD_CACHE_DIR='/srv/code-server/rclone-cache'
 ```
 
-Replace both occurrences of `REPLACE_WITH_YOUR_LINUX_USER` with the output of `whoami`. Do not use `~` in `.env`: systemd does not expand it.
+Do not use `~` in `.env`: systemd does not expand it. Do not change `CODE_SERVER_USER` unless the service account and all ownership commands are changed consistently.
 
 Restrict access to the file:
 
 ```bash
 cd ~/VSCode
-chmod 600 .env
+sudo stat -c '%U:%G %a %n' .env
 ```
 
 For a public shared link in the form `https://hr.data.surf.nl/s/AbCd123`, rclone derives:
@@ -122,27 +137,35 @@ For a public shared link in the form `https://hr.data.surf.nl/s/AbCd123`, rclone
 | `user` | `AbCd123` |
 | `pass` | The share password, obscured by `rclone obscure` |
 
-The share URL and password remain only in `.env`; they are not added to `docker-compose.yaml`, Git, or shell history.
+The share URL and password remain only in the root-owned `.env`; they are not added to `docker-compose.yaml`, Git, browser-terminal environment variables, or shell history.
 
 ## 4. Create the rclone setup script
 
 Create `~/VSCode/setup-research-drive.sh`:
 
+Create an empty file with Nano:
+
 ```bash
 cd ~/VSCode
-cat > setup-research-drive.sh <<'SCRIPT'
+nano setup-research-drive.sh
+```
+
+Paste **only** the script syntax in the next block into Nano. The first line in the file must be `#!/usr/bin/env bash`. Do not paste `cd ~/VSCode`, `cat > ...`, `SCRIPT`, `chmod`, or `bash -n` into the file.
+
+```bash
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
-CONFIG_DIR="$HOME/.config/rclone"
+CONFIG_DIR="/etc/rclone"
 CONFIG_FILE="$CONFIG_DIR/research-drive.conf"
 SERVICE_FILE="/etc/systemd/system/research-drive-rclone.service"
 
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 [ -f "$ENV_FILE" ] || die "Missing $ENV_FILE"
+[ "$(stat -c '%U:%G' "$ENV_FILE")" = 'root:root' ] || die "$ENV_FILE must be owned by root:root"
 [ "$(stat -c '%a' "$ENV_FILE")" = '600' ] || die "$ENV_FILE must have mode 600"
 
 set -a
@@ -152,6 +175,7 @@ set +a
 
 RD_SHARED_LINK="${RD_SHARED_LINK:-}"
 RD_PASSWORD="${RD_PASSWORD:-}"
+CODE_SERVER_USER="${CODE_SERVER_USER:-codeserver}"
 RD_MOUNT_DIR="${RD_MOUNT_DIR:-}"
 RD_CACHE_DIR="${RD_CACHE_DIR:-}"
 
@@ -160,29 +184,38 @@ RD_CACHE_DIR="${RD_CACHE_DIR:-}"
 TOKEN="${BASH_REMATCH[1]}"
 [ -n "$RD_MOUNT_DIR" ] && [ -n "$RD_CACHE_DIR" ] || \
   die 'RD_MOUNT_DIR and RD_CACHE_DIR are required in .env'
+[ "$CODE_SERVER_USER" = 'codeserver' ] || die 'CODE_SERVER_USER must be codeserver'
+id "$CODE_SERVER_USER" >/dev/null 2>&1 || die 'The codeserver account does not exist; create it first.'
 
-case "$RD_MOUNT_DIR" in "$HOME/VSCode/"*) ;; *) die 'RD_MOUNT_DIR must be below ~/VSCode' ;; esac
-case "$RD_CACHE_DIR" in "$HOME/VSCode/"*) ;; *) die 'RD_CACHE_DIR must be below ~/VSCode' ;; esac
+case "$RD_MOUNT_DIR" in /srv/code-server/*) ;; *) die 'RD_MOUNT_DIR must be below /srv/code-server' ;; esac
+case "$RD_CACHE_DIR" in /srv/code-server/*) ;; *) die 'RD_CACHE_DIR must be below /srv/code-server' ;; esac
 
 sudo install -d -m 0755 /etc/fuse.conf.d
 if ! sudo grep -qxF 'user_allow_other' /etc/fuse.conf; then
   printf '%s\n' 'user_allow_other' | sudo tee -a /etc/fuse.conf >/dev/null
 fi
 
-install -d -m 0700 "$CONFIG_DIR" "$RD_MOUNT_DIR" "$RD_CACHE_DIR"
-OBSCURED_PASSWORD="$(printf '%s' "$RD_PASSWORD" | rclone obscure)"
+sudo install -d -o root -g "$CODE_SERVER_USER" -m 0750 "$CONFIG_DIR"
+sudo install -d -o "$CODE_SERVER_USER" -g "$CODE_SERVER_USER" -m 0700 \
+  "$RD_MOUNT_DIR" "$RD_CACHE_DIR"
+if [ -n "$RD_PASSWORD" ]; then
+  OBSCURED_PASSWORD="$(rclone obscure "$RD_PASSWORD")"
+else
+  OBSCURED_PASSWORD=""
+fi
 umask 077
-cat > "$CONFIG_FILE" <<EOF
+sudo tee "$CONFIG_FILE" >/dev/null <<EOF
 [research-drive]
 type = webdav
 url = https://hr.data.surf.nl/public.php/webdav/
 vendor = other
 user = $TOKEN
-pass = $OBSCURED_PASSWORD
+${OBSCURED_PASSWORD:+pass = $OBSCURED_PASSWORD}
 EOF
-chmod 600 "$CONFIG_FILE"
+sudo chown root:"$CODE_SERVER_USER" "$CONFIG_FILE"
+sudo chmod 0640 "$CONFIG_FILE"
 
-rclone lsd 'research-drive:' --config "$CONFIG_FILE" >/dev/null
+sudo -u "$CODE_SERVER_USER" rclone lsd 'research-drive:' --config "$CONFIG_FILE" >/dev/null
 
 sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
@@ -192,8 +225,8 @@ After=network-online.target
 
 [Service]
 Type=simple
-User=$USER
-Group=$(id -gn)
+User=$CODE_SERVER_USER
+Group=$CODE_SERVER_USER
 ExecStartPre=/usr/bin/mkdir -p $RD_MOUNT_DIR $RD_CACHE_DIR
 ExecStart=/usr/bin/rclone mount research-drive: $RD_MOUNT_DIR --config $CONFIG_FILE --cache-dir $RD_CACHE_DIR --vfs-cache-mode full --vfs-cache-max-age 24h --dir-cache-time 5m --poll-interval 0 --allow-other --umask 002 --log-level INFO
 ExecStop=/bin/fusermount3 -uz $RD_MOUNT_DIR
@@ -207,58 +240,218 @@ EOF
 sudo systemctl daemon-reload
 sudo systemctl enable --now research-drive-rclone.service
 sudo systemctl is-active --quiet research-drive-rclone.service
-mountpoint -q "$RD_MOUNT_DIR" || die "rclone service started but $RD_MOUNT_DIR is not mounted"
+for _ in $(seq 1 10); do
+  mountpoint -q "$RD_MOUNT_DIR" && break
+  sleep 1
+done
+mountpoint -q "$RD_MOUNT_DIR" || die "rclone service is active but $RD_MOUNT_DIR is not mounted; inspect its journal"
 printf 'Research Drive is mounted at %s\n' "$RD_MOUNT_DIR"
-SCRIPT
+```
 
+Save the file with `Ctrl+O`, press `Enter`, then exit with `Ctrl+X`. Validate its syntax before running it:
+
+```bash
+cd ~/VSCode
 chmod 700 setup-research-drive.sh
 bash -n setup-research-drive.sh
 ```
 
-Run it as the normal SSH user:
+The syntax check produces no output when the file is valid. Confirm the first and last lines before executing it:
+
+```bash
+head -n 1 setup-research-drive.sh
+tail -n 1 setup-research-drive.sh
+```
+
+Expected output:
+
+```text
+#!/usr/bin/env bash
+printf 'Research Drive is mounted at %s\n' "$RD_MOUNT_DIR"
+```
+
+Run it as an administrator with `sudo`; it creates root-owned configuration and a system service:
 
 ```bash
 cd ~/VSCode
-./setup-research-drive.sh
+sudo ./setup-research-drive.sh
 ```
 
-The script validates that the shared link can be listed before creating and starting the systemd service. If the listing fails, correct the link token, share password, or share permissions before continuing.
+The script validates that the shared link can be listed before creating and starting the systemd service. It then waits up to 10 seconds for the FUSE mount to become visible. This avoids a timing race where systemd reports rclone as active shortly before `mountpoint` can observe the mount. If the listing fails, correct the link token, share password, or share permissions before continuing.
 
-> `rclone obscure` prevents accidental plaintext display in the rclone configuration; it is not encryption. Protect `.env`, `~/.config/rclone/research-drive.conf`, VM snapshots, and host access.
+The script supports both password-protected and passwordless shared links. It runs `rclone obscure` only when `RD_PASSWORD` is non-empty; `rclone obscure` rejects an empty password argument.
 
-## 5. Bind the mount into code-server
+> `rclone obscure` prevents accidental plaintext display in the rclone configuration; it is not encryption. Protect `.env`, `/etc/rclone/research-drive.conf`, VM snapshots, and host access.
 
-Edit the existing `docker-compose.yaml`:
+## 5. Create the code-server Docker Compose deployment
+
+This guide creates the complete Docker Compose deployment, including the Dockerfile, Caddyfile, and startup script. Do not use a partial `docker-compose.yaml` from another guide; create the files in this section as shown.
+
+### 5.1 Add code-server settings to `.env`
+
+The root-owned `.env` must also contain the code-server settings. Determine the dedicated account IDs, then edit `.env` as root:
+
+```bash
+id -u codeserver
+id -g codeserver
+cd ~/VSCode
+sudo nano .env
+```
+
+Add or update these values. Replace `CODE_SERVER_PASSWORD` and `DOMAIN` with suitable values for the VM. `PUID` and `PGID` must be the numeric values returned by the preceding commands.
+
+Generate a strong browser-login password before editing `.env`:
+
+```bash
+openssl rand -base64 32
+```
+
+Copy its output into `CODE_SERVER_PASSWORD`, retaining the surrounding single quotes because the generated password can contain special characters.
+
+```dotenv
+PUID=REPLACE_WITH_CODESERVER_UID
+PGID=REPLACE_WITH_CODESERVER_GID
+TZ='Europe/Amsterdam'
+CODE_SERVER_PASSWORD='REPLACE_WITH_A_STRONG_BROWSER_PASSWORD'
+DOMAIN='REPLACE_WITH_VM_FQDN'
+```
+
+### 5.2 Create the local directory and Dockerfile
 
 ```bash
 cd ~/VSCode
-nano docker-compose.yaml
+mkdir -p config/workspace
+cat > Dockerfile <<'EOF'
+# Deliberately inherit the image's existing entrypoint and runtime behavior.
+FROM lscr.io/linuxserver/code-server:latest
+EOF
 ```
 
-Under the existing `code-server` service's `volumes:` list, add this line. The left side must exactly match `RD_MOUNT_DIR` in `.env`.
+The Dockerfile creates the local image used by Compose. It deliberately inherits the code-server image unchanged; add development packages only when required.
 
-```yaml
-      - /home/REPLACE_WITH_YOUR_LINUX_USER/VSCode/research-drive:/config/research-drive:rw
+Verify that the Dockerfile and persistent workspace directory were created:
+
+```bash
+cd ~/VSCode
+ls -la Dockerfile config
+cat Dockerfile
 ```
+![alt text](verify-dockerfile-local-image.png)
 
-The resulting service section must retain its existing `./config:/config` mount and include both mounts:
 
-```yaml
+### 5.3 Create `docker-compose.yaml`
+
+The exact filename is `docker-compose.yaml`.
+
+```bash
+cd ~/VSCode
+cat > docker-compose.yaml <<'EOF'
+name: visualstudio
+
+services:
+  code-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: src-vscode:local
+    restart: unless-stopped
+    environment:
+      PUID: "${PUID:?Set PUID in .env}"
+      PGID: "${PGID:?Set PGID in .env}"
+      TZ: "${TZ:-Europe/Amsterdam}"
+      PASSWORD: "${CODE_SERVER_PASSWORD:?Set CODE_SERVER_PASSWORD in .env}"
+      DEFAULT_WORKSPACE: /config/workspace
     volumes:
       - ./config:/config
-      - /home/REPLACE_WITH_YOUR_LINUX_USER/VSCode/research-drive:/config/research-drive:rw
+      - /srv/code-server/research-drive:/config/research-drive:rw
+    networks:
+      - editor
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - code-server
+    environment:
+      DOMAIN: "${DOMAIN:?Set DOMAIN in .env}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - editor
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  editor:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:
+EOF
 ```
 
-Validate and recreate only code-server:
+The bind-mount source `/srv/code-server/research-drive` must exactly match `RD_MOUNT_DIR` in `.env`. Only Caddy publishes ports `80` and `443`; code-server port `8443` remains internal to the Compose network. Do not bind-mount the Docker socket, a whole host home directory, or the host root filesystem into code-server.
+
+### 5.4 Create `Caddyfile`
 
 ```bash
 cd ~/VSCode
-sudo docker compose config --quiet
-sudo docker compose up -d --force-recreate code-server
-sudo docker compose ps
+cat > Caddyfile <<'EOF'
+{$DOMAIN} {
+    encode zstd gzip
+    reverse_proxy code-server:8443
+}
+EOF
 ```
 
-Do not bind-mount the whole host home directory or the Docker socket into code-server.
+`DOMAIN` must be the VM's public FQDN and its DNS record must point to the VM. Allow inbound TCP ports `80` and `443` in the SRC security group before starting Caddy.
+
+### 5.5 Create `start-vscode.sh`
+
+```bash
+cd ~/VSCode
+cat > start-vscode.sh <<'SCRIPT'
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+sudo docker compose config --quiet
+sudo docker compose build --pull code-server
+sudo docker compose pull caddy
+sudo docker compose run --rm --no-deps caddy \
+  caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo docker compose up -d
+sudo docker compose ps
+sudo docker compose logs --tail=80 code-server caddy
+SCRIPT
+
+bash -n start-vscode.sh
+chmod 700 start-vscode.sh
+```
+
+### 5.6 Start code-server
+
+Check that no other service owns ports `80` or `443`, then start the complete deployment:
+
+```bash
+sudo ss -ltnp '( sport = :80 or sport = :443 )'
+~/VSCode/start-vscode.sh
+```
+
+If another service is listening on either port, stop here and integrate code-server with that existing reverse proxy instead of starting a competing Caddy service.
 
 ## 6. Verify read/write access
 
@@ -266,10 +459,10 @@ Verify the host mount first:
 
 ```bash
 cd ~/VSCode
-systemctl status research-drive-rclone.service --no-pager
-mountpoint research-drive
-touch research-drive/.code-server-write-test
-rm research-drive/.code-server-write-test
+sudo systemctl status research-drive-rclone.service --no-pager
+mountpoint /srv/code-server/research-drive
+sudo -u codeserver touch /srv/code-server/research-drive/.code-server-write-test
+sudo -u codeserver rm /srv/code-server/research-drive/.code-server-write-test
 ```
 
 Then open code-server and use **Terminal -> New Terminal**:
@@ -297,11 +490,11 @@ sudo journalctl -u research-drive-rclone.service -n 100 --no-pager
 ```bash
 cd ~/VSCode
 sudo systemctl restart research-drive-rclone.service
-mountpoint research-drive
+mountpoint /srv/code-server/research-drive
 sudo docker compose restart code-server
 ```
 
-Restart code-server after the mount has returned. Do not edit `~/.config/rclone/research-drive.conf` directly; change `.env` and rerun `./setup-research-drive.sh` instead.
+Restart code-server after the mount has returned. Do not edit `/etc/rclone/research-drive.conf` directly; change `.env` and rerun `sudo ./setup-research-drive.sh` instead.
 
 ### Stop or remove access
 
@@ -333,6 +526,18 @@ Keep the project data and cache unless their removal is explicitly approved.
 sudo journalctl -u research-drive-rclone.service -n 100 --no-pager
 ```
 
+### The service is active but the script says the directory is not mounted
+
+FUSE mount visibility can lag slightly behind systemd declaring the rclone process active. The current script waits up to 10 seconds to avoid this. If it still reports an error, inspect the service and confirm the mount directly:
+
+```bash
+sudo systemctl status research-drive-rclone.service --no-pager
+sudo journalctl -u research-drive-rclone.service -n 100 --no-pager
+mountpoint /srv/code-server/research-drive
+```
+
+Proceed only when `mountpoint` reports that `/srv/code-server/research-drive` is a mountpoint.
+
 ### The mount is active but writes fail
 
 The link is likely view-only, expired, quota-limited, locked, or governed by a Research Drive policy. Grant edit permission to a dedicated share or use a dedicated WebDAV/service account with write access.
@@ -343,7 +548,7 @@ Check that the host mount exists before Docker starts and that the Compose sourc
 
 ```bash
 cd ~/VSCode
-mountpoint research-drive
+mountpoint /srv/code-server/research-drive
 sudo docker compose exec code-server ls -la /config/research-drive
 ```
 
@@ -353,12 +558,21 @@ Check the mount and container user IDs, then preserve ownership rather than usin
 
 ```bash
 cd ~/VSCode
-id
-grep -E '^(PUID|PGID|RD_MOUNT_DIR)=' .env
-ls -ld research-drive
+id codeserver
+sudo grep -E '^(PUID|PGID|RD_MOUNT_DIR|CODE_SERVER_USER)=' .env
+ls -ld /srv/code-server/research-drive
 ```
 
-The setup script runs the rclone mount as the SSH user. `PUID` and `PGID` in `.env` should therefore match that user.
+The rclone service runs as `codeserver`. `PUID` and `PGID` in `.env` must match `codeserver`, not an administrator's SSH account.
+
+## Access model: administrators versus browser users
+
+The dedicated `codeserver` account follows the BigBlueButton pattern: one service account owns the automated Research Drive process, while individual administrators retain their own SSH accounts.
+
+- **VM administrators** use their own SSH account and `sudo` only to create or update the service, edit the root-owned `.env`, restart Docker, or inspect logs.
+- **Browser users** never run `sudo`. They work in code-server, whose container file operations use the `codeserver` UID/GID and can therefore read and write `/config/research-drive`.
+- **The `codeserver` account** cannot be used for SSH login because it has `/usr/sbin/nologin`. It exists solely for the systemd rclone mount and matching code-server file ownership.
+- **Shared-link permissions** remain the final authority: all browser users with code-server access receive the write capability granted to that shared link.
 
 ## Security and data-integrity considerations
 
