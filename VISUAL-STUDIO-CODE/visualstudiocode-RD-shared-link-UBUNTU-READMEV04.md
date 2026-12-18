@@ -489,6 +489,11 @@ sudo ss -ltnp '( sport = :80 or sport = :443 )'
 ~/VSCode/start-vscode.sh
 ```
 
+![alt text](server-deplyoment-01.png)
+![alt text](server-deplyoment-02.png)
+![alt text](server-deplyoment-03.png)
+
+
 If another service is listening on either port, stop here and integrate code-server with that existing reverse proxy instead of starting a competing Caddy service.
 
 ## 6. Verify read/write access
