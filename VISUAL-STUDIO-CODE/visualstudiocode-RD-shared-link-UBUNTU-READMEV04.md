@@ -343,6 +343,8 @@ cat Dockerfile
 
 The exact filename is `docker-compose.yaml`.
 
+Run the entire following block in the Ubuntu terminal. It creates `~/VSCode/docker-compose.yaml`; do not paste these commands into the Dockerfile or `.env`.
+
 ```bash
 cd ~/VSCode
 cat > docker-compose.yaml <<'EOF'
@@ -402,6 +404,14 @@ volumes:
   caddy_data:
   caddy_config:
 EOF
+```
+
+Verify that the file exists and review its contents before continuing:
+
+```bash
+cd ~/VSCode
+ls -la docker-compose.yaml
+sed -n '1,200p' docker-compose.yaml
 ```
 
 The bind-mount source `/srv/code-server/research-drive` must exactly match `RD_MOUNT_DIR` in `.env`. Only Caddy publishes ports `80` and `443`; code-server port `8443` remains internal to the Compose network. Do not bind-mount the Docker socket, a whole host home directory, or the host root filesystem into code-server.
