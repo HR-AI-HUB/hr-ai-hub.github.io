@@ -444,6 +444,8 @@ The `{$DOMAIN}` placeholder receives the `DOMAIN` value from `.env` when Compose
 
 ### 5.5 Create `start-vscode.sh`
 
+Run the entire following block in the Ubuntu terminal. It creates the startup script at `~/VSCode/start-vscode.sh`; do not paste it into `Dockerfile`, `docker-compose.yaml`, `Caddyfile`, or `.env`.
+
 ```bash
 cd ~/VSCode
 cat > start-vscode.sh <<'SCRIPT'
@@ -463,6 +465,20 @@ SCRIPT
 bash -n start-vscode.sh
 chmod 700 start-vscode.sh
 ```
+
+Verify that the script exists and that its shell syntax is valid:
+
+```bash
+cd ~/VSCode
+ls -la start-vscode.sh
+bash -n start-vscode.sh
+head -n 1 start-vscode.sh
+tail -n 1 start-vscode.sh
+```
+
+![alt text](shell-syntax.png)
+
+`bash -n` produces no output when the script is valid. The script first validates the Compose configuration and builds the local code-server image from `Dockerfile`. It then pulls and validates Caddy, starts both containers, and displays their current status and recent logs.
 
 ### 5.6 Start code-server
 
