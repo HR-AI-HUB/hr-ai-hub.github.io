@@ -362,7 +362,9 @@ services:
       PGID: "${PGID:?Set PGID in .env}"
       TZ: "${TZ:-Europe/Amsterdam}"
       PASSWORD: "${CODE_SERVER_PASSWORD:?Set CODE_SERVER_PASSWORD in .env}"
-      DEFAULT_WORKSPACE: /config/workspace
+      # Open the mounted Research Drive folder in code-server by default.
+      # Do not use /research-drive: that path does not exist in the container.
+      DEFAULT_WORKSPACE: /config/research-drive
     volumes:
       - ./config:/config
       - /srv/code-server/research-drive:/config/research-drive:rw
@@ -413,6 +415,18 @@ cd ~/VSCode
 ls -la docker-compose.yaml
 sed -n '1,200p' docker-compose.yaml
 ```
+
+Before starting the deployment, validate the rendered Compose configuration.
+The command must print exactly `/config/research-drive`:
+
+```bash
+cd ~/VSCode
+sudo docker compose config | awk '/DEFAULT_WORKSPACE:/ {print $2}'
+```
+
+Do not continue if it prints `/config/workspace`, `/research-drive`, or no
+value. Set `DEFAULT_WORKSPACE: /config/research-drive` in
+`docker-compose.yaml` and rerun the validation command.
 
 The bind-mount source `/srv/code-server/research-drive` must exactly match `RD_MOUNT_DIR` in `.env`. Only Caddy publishes ports `80` and `443`; code-server port `8443` remains internal to the Compose network. Do not bind-mount the Docker socket, a whole host home directory, or the host root filesystem into code-server.
 
@@ -508,6 +522,35 @@ sudo -u codeserver touch /srv/code-server/research-drive/.code-server-write-test
 sudo -u codeserver rm /srv/code-server/research-drive/.code-server-write-test
 ```
 
+The `DEFAULT_WORKSPACE` value must be `/config/research-drive`. This is the
+container path for the host mount. It is not `/research-drive` and it is not
+the local-only `/config/workspace` directory.
+
+### Apply a workspace-path change
+
+Docker Compose uses `docker-compose.yaml` only when it creates a container.
+Editing `DEFAULT_WORKSPACE` does **not** modify the environment of an already
+running `code-server` container. Therefore, after correcting the path, first
+verify the file and then recreate the `code-server` container:
+
+```bash
+cd ~/VSCode
+grep DEFAULT_WORKSPACE docker-compose.yaml
+sudo docker compose up -d --force-recreate code-server
+sudo docker compose exec code-server sh -lc 'pwd; ls -la /config/research-drive'
+```
+
+`grep` is a read-only check: it confirms that `docker-compose.yaml` contains
+`DEFAULT_WORKSPACE: /config/research-drive`. The `--force-recreate` command
+removes and replaces only the `code-server` container; it does not remove the
+`config` directory, the Research Drive mount, or the Caddy container. The new
+container receives the corrected environment variable when it starts.
+
+Open the browser at the normal code-server URL after the container restarts.
+The Explorer root should be `research-drive` and should contain the files on
+SURF Research Drive. Do not click the folder label as though it were a file;
+expand it using its arrow or refresh Explorer.
+
 Then open code-server and use **Terminal -> New Terminal**:
 
 ```bash
@@ -516,6 +559,11 @@ ls -la /config/research-drive
 touch /config/research-drive/.code-server-write-test
 rm /config/research-drive/.code-server-write-test
 ```
+
+If a terminal displays `Starting directory (cwd) '/research-drive/' does not
+exist`, close that terminal. The deployment was started with an obsolete
+workspace path. Apply the Compose correction above and recreate the
+`code-server` container; do not attempt to create `/research-drive`.
 
 Confirm in the SURF Research Drive web interface that the temporary file appears and is removed. This verifies the complete chain: code-server -> Docker bind mount -> rclone -> SURF Research Drive.
 
@@ -594,6 +642,40 @@ cd ~/VSCode
 mountpoint /srv/code-server/research-drive
 sudo docker compose exec code-server ls -la /config/research-drive
 ```
+
+### Explorer is empty although files are visible on SURF Research Drive
+
+This indicates a code-server workspace configuration problem, not an rclone
+upload problem, when the following command lists the expected files:
+
+```bash
+cd ~/VSCode
+sudo docker compose exec code-server ls -la /config/research-drive
+```
+
+Check the active Compose configuration:
+
+```bash
+cd ~/VSCode
+sudo docker compose config | grep -A1 DEFAULT_WORKSPACE
+```
+
+It must show `/config/research-drive`. If it shows `/config/workspace` or
+`/research-drive`, edit `docker-compose.yaml` to use
+`DEFAULT_WORKSPACE: /config/research-drive`. Because editing a Compose file
+does not update a running container, verify the file and recreate code-server:
+
+```bash
+cd ~/VSCode
+grep DEFAULT_WORKSPACE docker-compose.yaml
+sudo docker compose up -d --force-recreate code-server
+sudo docker compose exec code-server ls -la /config/research-drive
+```
+
+After the commands complete, close browser tabs that include
+`?folder=research-drive/`, then open only the normal code-server URL. Reload
+the browser page after the new container is running. Files created in
+`/config/workspace` are stored on the VM and do not upload to Research Drive.
 
 ### Permission denied inside code-server
 
