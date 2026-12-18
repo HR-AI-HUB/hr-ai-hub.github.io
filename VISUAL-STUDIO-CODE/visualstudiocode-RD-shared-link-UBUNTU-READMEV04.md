@@ -430,6 +430,18 @@ EOF
 
 `DOMAIN` must be the VM's public FQDN and its DNS record must point to the VM. Allow inbound TCP ports `80` and `443` in the SRC security group before starting Caddy.
 
+Verify that the file exists and contains the expected reverse-proxy rule:
+
+```bash
+cd ~/VSCode
+ls -la Caddyfile
+cat Caddyfile
+```
+
+![alt text](caddy.png)
+
+The `{$DOMAIN}` placeholder receives the `DOMAIN` value from `.env` when Compose starts Caddy. Caddy accepts HTTPS requests for that name, obtains and renews its TLS certificate, then forwards the requests over the private Compose network to code-server on port `8443`. Code-server port `8443` is not published directly on the VM.
+
 ### 5.5 Create `start-vscode.sh`
 
 ```bash
