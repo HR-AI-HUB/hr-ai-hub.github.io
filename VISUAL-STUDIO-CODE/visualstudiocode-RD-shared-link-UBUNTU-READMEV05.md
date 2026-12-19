@@ -444,6 +444,22 @@ The Explorer opens the Research Drive folder by default. In a notebook, choose:
 Python (Anaconda base)
 ```
 
+### First-open prompts in code-server
+
+On first opening the Research Drive workspace, code-server or the Python
+extension can show prompts. These are expected:
+
+- **Python interpreter:** select `/config/anaconda3/bin/python`, or select the
+  **Python (Anaconda base)** kernel in a notebook. Python is already installed
+  in the container; this prompt only selects the interpreter for the workspace.
+- **uv:** `uv` is an optional Python package and environment manager. It is not
+  required because this deployment provides Conda and Micromamba. Select **Not
+  now** or dismiss the prompt unless `uv` is explicitly wanted for a project.
+- **Workspace Trust / Allow access:** the mounted Research Drive is project
+  content from a shared location. Select **Trust** or **Allow** only when the
+  folder and its contents are trusted. Workspace Trust controls whether VS Code
+  permits extensions and workspace tasks to execute project code.
+
 ## 5. Operations and upgrades
 
 ### Compose changes
