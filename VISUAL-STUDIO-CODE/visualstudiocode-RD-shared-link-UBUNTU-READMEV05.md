@@ -544,3 +544,25 @@ sudo docker compose exec code-server code-server --list-extensions
 ```
 
 Some extensions can be unavailable from the registry, blocked by policy, or require a separate sign-in. Resolve the reported extension-specific error rather than installing an unverified package.
+
+### Foundry Toolkit is unavailable in Extensions
+
+code-server normally searches the Open VSX registry. Some Microsoft Marketplace
+extensions, including Foundry Toolkit, might not be published there or might not
+be compatible with the installed code-server version. This is why the automated
+installation can report `ms-ai-foundry.vscode-ai-foundry` as unavailable even
+though other extensions installed successfully.
+
+When the official publisher provides a compatible `.vsix` package, install it
+manually:
+
+1. Download the Foundry Toolkit `.vsix` only from an official Microsoft or
+   publisher release source.
+2. In code-server, open **Extensions**, select **...**, then select **Install
+   from VSIX**.
+3. Select the downloaded `.vsix` file and reload code-server when prompted.
+
+Do not download `.vsix` packages from unverified sources. If the official
+publisher does not provide a compatible `.vsix`, Foundry Toolkit cannot be
+installed reliably in this code-server deployment; use desktop VS Code with the
+Microsoft Marketplace instead.
