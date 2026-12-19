@@ -188,7 +188,7 @@ fi
 
 set -a
 # shellcheck disable=SC1090
-. "$ENV_FILE"
+eval "$(sudo cat "$ENV_FILE")"
 set +a
 
 [[ "$RD_SHARED_LINK" =~ ^https://hr\.data\.surf\.nl/s/([A-Za-z0-9_-]+)$ ]] || die 'Invalid RD_SHARED_LINK'
@@ -309,7 +309,28 @@ EOF
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" config --quiet
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" build --pull code-server
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" pull caddy
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" run --rm --no-deps code-server \
+
+# The LinuxServer image changes its internal abc account to PUID:PGID during
+# container startup. Repair the managed bind mount ownership before startup;
+# do not use `docker compose run`, which bypasses this initialization.
+sudo install -d -m 0700 "$SCRIPT_DIR/config"
+# This LinuxServer image runs code-server as abc (911:1001). PUID and PGID
+# remain fixed host service-account identifiers for the Research Drive mount.
+sudo chown -R 911:1001 "$SCRIPT_DIR/config"
+sudo chmod 0700 "$SCRIPT_DIR/config"
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d code-server
+for _ in {1..30}; do
+  if sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+    sh -lc 'test -w /config'; then
+    break
+  fi
+  sleep 1
+done
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+  sh -lc 'test -w /config' || \
+  die 'code-server did not become ready with a writable /config directory'
+
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
   bash -lc '
     set -Eeuo pipefail
     CONDA_DIR=/config/anaconda3
@@ -320,9 +341,9 @@ sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" run --rm --no-deps code
       *) echo "Unsupported CPU architecture" >&2; exit 1 ;;
     esac
     if [ ! -x "$CONDA_DIR/bin/conda" ]; then
-      installer="$(mktemp)"
+      installer="$(mktemp --suffix=.sh)"
       trap "rm -f $installer" EXIT
-      curl -fL "https://repo.anaconda.com/archive/Anaconda3-latest-Linux-${anaconda_arch}.sh" -o "$installer"
+      curl -fL "https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-${anaconda_arch}.sh" -o "$installer"
       bash "$installer" -b -p "$CONDA_DIR"
     fi
     if [ ! -x "$MAMBA_ROOT_PREFIX/bin/micromamba" ]; then
@@ -330,26 +351,41 @@ sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" run --rm --no-deps code
       curl -fL "https://micro.mamba.pm/api/micromamba/${mamba_arch}/latest" | tar -xj -C "$MAMBA_ROOT_PREFIX/bin" --strip-components=1 bin/micromamba
     fi
     "$CONDA_DIR/bin/conda" config --set auto_activate_base false
+    "$CONDA_DIR/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main
+    "$CONDA_DIR/bin/conda" tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
     "$CONDA_DIR/bin/conda" install -y -n base ipykernel jupyterlab notebook
     "$CONDA_DIR/bin/python" -m ipykernel install --user --name anaconda-base --display-name "Python (Anaconda base)"
   '
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" run --rm --no-deps code-server \
-  code-server --install-extension ms-python.python \
-  --install-extension ms-toolsai.jupyter \
-  --install-extension ms-toolsai.jupyter-renderers \
-  --install-extension GitHub.copilot \
-  --install-extension ms-ai-foundry.vscode-ai-foundry \
-  --install-extension ms-toolsai.datawrangler \
-  --install-extension ms-azuretools.vscode-docker \
-  --install-extension ritwickdey.LiveServer \
-  --install-extension bierner.markdown-preview-github-styles \
-  --install-extension yzane.markdown-pdf \
-  --install-extension bierner.markdown-mermaid
+extensions=(
+  ms-python.python
+  ms-toolsai.jupyter
+  ms-toolsai.jupyter-renderers
+  GitHub.copilot
+  ms-ai-foundry.vscode-ai-foundry
+  ms-toolsai.datawrangler
+  ms-azuretools.vscode-docker
+  ritwickdey.LiveServer
+  bierner.markdown-preview-github-styles
+  yzane.markdown-pdf
+  bierner.markdown-mermaid
+)
+failed_extensions=()
+for extension in "${extensions[@]}"; do
+  if ! sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+    /app/code-server/bin/code-server --install-extension "$extension"; then
+    printf 'WARNING: Extension installation failed: %s\n' "$extension" >&2
+    failed_extensions+=("$extension")
+  fi
+done
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d
 
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec code-server \
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
   bash -lc 'test -x /config/anaconda3/bin/python && test -x /config/micromamba/bin/micromamba && ls -la /config/research-drive'
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec code-server code-server --list-extensions
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server /app/code-server/bin/code-server --list-extensions
+if [ "${#failed_extensions[@]}" -gt 0 ]; then
+  printf 'Deployment completed, but these extensions were not installed: %s\n' "${failed_extensions[*]}" >&2
+  printf 'Install them later through code-server Extensions after checking registry access and compatibility.\n' >&2
+fi
 printf '\nDeployment complete. Open https://%s\n' "$DOMAIN"
 ```
 
@@ -363,6 +399,13 @@ chmod 700 deploy-vscode-research-drive.sh
 ```
 
 The first installation downloads a large Docker image, Anaconda, Python packages, and extensions. Do not interrupt it unless a command reports an error.
+
+> The deployment script repairs the ownership and permissions of its managed
+> `~/VSCode/config` directory on every run. The LinuxServer image uses its
+> internal `abc` account (`911:1001`) for that directory; the fixed
+> `499999:499998` IDs remain the host `codeserver` service-account IDs used for
+> the Research Drive mount. The same commands therefore work for both a fresh
+> deployment and a rerun after a failed deployment.
 
 ## 4. Validation checklist
 
@@ -426,6 +469,32 @@ Use the code-server browser terminal:
 ```
 
 ## 6. Troubleshooting
+
+### `Permission denied` for `/config` during Anaconda or extension installation
+
+The LinuxServer image applies `PUID` and `PGID` when its normal service starts.
+The installer starts that service before provisioning, rather than using
+`docker compose run`, because `run` bypasses that initialization. If an older
+copy of the script stopped with errors such as `mkdir: cannot create directory
+'/config/extensions'`, replace it with the script in section 3 and rerun it.
+At the reuse prompt, answer `y` so the existing root-owned `.env` and generated
+password are retained.
+
+The current installer repairs the ownership of its managed local `config`
+directory on every run. Replace older versions of the deployment script with
+the script in section 3, then use the same normal command sequence below. At
+the reuse prompt, answer `y` to retain the existing root-owned `.env` and its
+generated password:
+
+```bash
+cd ~/VSCode
+bash -n deploy-vscode-research-drive.sh
+chmod 700 deploy-vscode-research-drive.sh
+./deploy-vscode-research-drive.sh
+```
+
+Do not use `docker compose run` for provisioning commands that write beneath
+`/config`.
 
 ### Explorer is empty or a terminal refers to `/research-drive`
 
