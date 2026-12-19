@@ -49,18 +49,65 @@ The installer prompts only for values that must be entered manually:
 
 - `RD_SHARED_LINK`
 - `RD_PASSWORD`
-- `CODE_SERVER_PASSWORD`
 - `DOMAIN`
 
-It writes `~/VSCode/.env` as `root:root` with mode `600`. Fixed deployment settings are:
+It generates `CODE_SERVER_PASSWORD` automatically with OpenSSL and writes it
+internally to the VM's root-owned `.env`; it never prompts the end user to
+enter a browser password. The installer does not print the generated password.
+Before the first browser login, the end user retrieves it directly from `.env`
+with `sudo`, then copy/pastes it into the code-server login form:
+
+```bash
+cd ~/VSCode
+sudo awk -F= '/^CODE_SERVER_PASSWORD=/{print $2}' .env
+```
+
+Run this only in a private terminal session. Do not share the terminal screen,
+copy its output into chat, or leave the password in terminal scrollback. Store
+it in an approved password manager after logging in.
+
+### REQUIRED SECRETS FORMAT |  `.env` structure
+
+After the installer completes, `~/VSCode/.env` has this structure. The values
+shown as `REDACTED` are placeholders only; do not replace the generated file
+with this example and do not disclose the actual values.
 
 ```dotenv
+# SURF Research Drive public shared link. Do not put credentials in this URL.
+RD_SHARED_LINK='https://hr.data.surf.nl/s/REDACTED_SHARE_TOKEN'
+RD_PASSWORD='REDACTED_OR_EMPTY'
+
+# Dedicated service account and host-side rclone paths.
 CODE_SERVER_USER='codeserver'
 RD_MOUNT_DIR='/srv/code-server/research-drive'
 RD_CACHE_DIR='/srv/code-server/rclone-cache'
+
+# Code Server
 PUID=499999
 PGID=499998
 TZ='Europe/Amsterdam'
+CODE_SERVER_PASSWORD='REDACTED_AUTOMATICALLY_GENERATED_PASSWORD'
+
+# CO domain name at src.surf-hosted.nl
+DOMAIN='YOUR_VM.YOUR_CO.src.surf-hosted.nl'
+```
+
+The only safe verification command displays permissions, not secrets:
+
+```bash
+cd ~/VSCode
+sudo stat -c '%U:%G %a %n' .env
+```
+
+Expected output includes `root:root 600`. Do not use `cat .env` on a shared
+screen or record it in shell logs. If the browser password is lost, generate a
+replacement on the VM, edit the root-owned `.env`, and recreate code-server:
+
+```bash
+cd ~/VSCode
+openssl rand -base64 32
+sudo nano .env
+sudo docker compose up -d --force-recreate code-server
 ```
 
 Do not commit `.env`, copy it to notebooks, include it in screenshots, or paste it into support requests.
@@ -112,9 +159,8 @@ else
   [[ "$RD_SHARED_LINK" =~ ^https://hr\.data\.surf\.nl/s/[A-Za-z0-9_-]+$ ]] || die 'Invalid shared-link URL'
   read -r -s -p 'SURF Research Drive password (empty if none): ' RD_PASSWORD
   printf '\n'
-  read -r -s -p 'code-server browser password: ' CODE_SERVER_PASSWORD
-  printf '\n'
-  [ -n "$CODE_SERVER_PASSWORD" ] || die 'A code-server browser password is required'
+  command -v openssl >/dev/null || die 'OpenSSL is required to generate the code-server password'
+  CODE_SERVER_PASSWORD="$(openssl rand -base64 32)"
   DOMAIN="$(prompt_required 'Public SRC FQDN')"
   [[ "$DOMAIN" != *://* && "$DOMAIN" != */* ]] || die 'DOMAIN must be a hostname only'
 
