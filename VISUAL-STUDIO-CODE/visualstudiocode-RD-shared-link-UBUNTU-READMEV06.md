@@ -2,7 +2,12 @@
 
 Version: V06 - 19 December 2026.
 
-This guide is an incremental replacement for V05. It keeps the complete V05 deployment while removing unsupported Foundry Toolkit automation from code-server and documenting the supported desktop VS Code Remote-SSH workflow. It deploys Dockerized code-server on the required Ubuntu 24.04 SRC VM, mounts a writable SURF Research Drive shared link, installs persistent Anaconda and Micromamba installations, registers an Anaconda base Jupyter kernel, and installs the requested code-server-compatible extensions.
+This guide is an incremental replacement for V05. It keeps the complete V05 deployment while removing unsupported Foundry Toolkit automation from code-server. It deploys Dockerized code-server on the required Ubuntu 24.04 SRC VM, mounts a writable SURF Research Drive shared link, installs persistent Anaconda and Micromamba installations, registers an Anaconda base Jupyter kernel, and installs the requested code-server-compatible extensions.
+
+Foundry Toolkit is used through official desktop Visual Studio Code connected to
+the SRC VM with Remote - SSH. Its remote extension components and the workspace
+run on the VM; browser code-server remains available for Open VSX-compatible
+extensions.
 
 Anaconda, Micromamba, Jupyter, and extensions are installed **inside the code-server container**. Their data is stored under `/config`, which is persistent because Compose bind-mounts `~/VSCode/config` there. Extensions are installed only when available through code-server's Open VSX registry. GitHub Copilot and other Marketplace-only extensions are not guaranteed to install in code-server.
 
@@ -383,7 +388,7 @@ sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server /app/code-server/bin/code-server --list-extensions
 if [ "${#failed_extensions[@]}" -gt 0 ]; then
   printf 'Deployment completed, but these extensions were not installed: %s\n' "${failed_extensions[*]}" >&2
-  printf 'Install only extensions available through Open VSX, or use desktop VS Code with Remote - SSH for Marketplace-only extensions.\n' >&2
+  printf 'Install only extensions available through Open VSX; Marketplace-only extensions are unsupported in code-server.\n' >&2
 fi
 printf '\nDeployment complete. Open https://%s\n' "$DOMAIN"
 ```
@@ -552,28 +557,38 @@ Microsoft Visual Studio Marketplace, not the Open VSX registry used by
 code-server. The former `ms-ai-foundry.vscode-ai-foundry` ID is obsolete and is
 not included in this V06 installer.
 
-Do not configure code-server to use the Microsoft Marketplace and do not rely
-on an unofficial or unverified VSIX package. The .NET Runtime is a prerequisite
-for Foundry Toolkit in supported desktop/remote use, but installing it in this
-code-server image does not make the Marketplace-only extension supported.
+There is no supported code-server script change that installs Foundry Toolkit.
+The correct V06 script change is to remove the obsolete extension ID and not
+replace it.
 
-To use Foundry Toolkit with the same SRC VM and Research Drive:
+Do not add the .NET Runtime to the Dockerfile for this purpose: it cannot make
+a Marketplace-only extension available through Open VSX. Do not configure
+`EXTENSIONS_GALLERY` to use the Microsoft Marketplace, and do not install an
+unofficial or unverified VSIX package. Both approaches are outside the supported
+and compliant code-server deployment model.
 
-1. Install official [Visual Studio Code](https://code.visualstudio.com/) on the
-   local workstation.
-2. Install the **Remote - SSH** extension from the Microsoft Visual Studio
-   Marketplace.
-3. Connect to the SRC VM through SSH with the administrator account.
-4. Open the host-mounted shared workspace:
+### Supported solution: official VS Code with Remote - SSH
+
+Use official desktop Visual Studio Code as the client and connect it to the SRC
+VM through Remote - SSH. This installs and runs the remote Foundry Toolkit
+components on the VM while the local computer provides only the VS Code user
+interface.
+
+1. Install [Visual Studio Code](https://code.visualstudio.com/) on the local
+   workstation.
+2. Install the Microsoft **Remote - SSH** extension.
+3. Connect to the SRC VM with the SSH administrator account.
+4. Open the host-side shared workspace on the VM:
 
    ```text
    /srv/code-server/research-drive
    ```
 
-5. Install **Foundry Toolkit for VS Code** from the Microsoft Visual Studio
-   Marketplace in the desktop VS Code window and complete any required
-   Microsoft or Azure sign-in.
+5. In the remote VS Code window, install **Foundry Toolkit for VS Code** from
+   the Microsoft Visual Studio Marketplace.
+6. Open Foundry Toolkit, select the `llm-foundry` project, and use its deployed
+   models through Model Playground or Foundry agent workflows.
 
-Desktop Remote-SSH and browser code-server are separate environments. Desktop
-VS Code opens `/srv/code-server/research-drive` on the VM, while code-server
-opens the same mounted files at `/config/research-drive` inside its container.
+Foundry deployments are not automatically listed in the GitHub Copilot model
+picker. That picker is for GitHub Copilot models; use Foundry Toolkit's own
+Model Playground or agent workflow for Foundry deployments.

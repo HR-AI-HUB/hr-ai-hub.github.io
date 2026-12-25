@@ -112,6 +112,27 @@ sudo docker compose up -d --force-recreate code-server
 
 Do not commit `.env`, copy it to notebooks, include it in screenshots, or paste it into support requests.
 
+### Repair `.env` ownership and permissions
+
+When reusing an existing `.env`, the installer stops if it is not exactly
+root-owned with mode `600`. Repair it without displaying its contents:
+
+```bash
+cd ~/VSCode
+sudo chown root:root .env
+sudo chmod 600 .env
+sudo stat -c '%U:%G %a %n' .env
+```
+
+Expected output:
+
+```text
+root:root 600 .env
+```
+
+Then rerun the installer and answer `y` at the reuse prompt. Do not use
+`cat .env`; it contains the Research Drive credentials and code-server password.
+
 ## 3. Create the interactive deployment script
 
 On the VM, create the deployment directory and script:
@@ -545,24 +566,20 @@ sudo docker compose exec code-server code-server --list-extensions
 
 Some extensions can be unavailable from the registry, blocked by policy, or require a separate sign-in. Resolve the reported extension-specific error rather than installing an unverified package.
 
-### Foundry Toolkit is unavailable in Extensions
+### Foundry Toolkit is unavailable in code-server
 
-code-server normally searches the Open VSX registry. Some Microsoft Marketplace
-extensions, including Foundry Toolkit, might not be published there or might not
-be compatible with the installed code-server version. This is why the automated
-installation can report `ms-ai-foundry.vscode-ai-foundry` as unavailable even
-though other extensions installed successfully.
+The obsolete extension ID `ms-ai-foundry.vscode-ai-foundry` is not a valid way
+to install Foundry Toolkit. The current Foundry Toolkit extension is
+`ms-windows-ai-studio.windows-ai-studio`. It is distributed through the
+Microsoft Visual Studio Marketplace and is not available through the Open VSX
+registry normally used by code-server.
 
-When the official publisher provides a compatible `.vsix` package, install it
-manually:
+Do not configure code-server to use the Microsoft Marketplace and do not seek
+unofficial VSIX downloads. Installing .NET in the code-server container does
+not resolve the registry and product-compatibility limitation.
 
-1. Download the Foundry Toolkit `.vsix` only from an official Microsoft or
-   publisher release source.
-2. In code-server, open **Extensions**, select **...**, then select **Install
-   from VSIX**.
-3. Select the downloaded `.vsix` file and reload code-server when prompted.
-
-Do not download `.vsix` packages from unverified sources. If the official
-publisher does not provide a compatible `.vsix`, Foundry Toolkit cannot be
-installed reliably in this code-server deployment; use desktop VS Code with the
-Microsoft Marketplace instead.
+For Foundry Toolkit, use official desktop Visual Studio Code with the Microsoft
+Remote - SSH extension and open the VM workspace there. Install Foundry Toolkit
+in the remote VS Code window so its remote components run on the VM. See
+[`OFFICIAL_DESKTOP_VSCode_on_SRC_VM_V10.md`](OFFICIAL_DESKTOP_VSCode_on_SRC_VM_V10.md)
+for the complete setup.
