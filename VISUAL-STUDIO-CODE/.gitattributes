@@ -1,0 +1,7 @@
+connect-research-drive.sh text eol=lf
+deploy-vscode-research-drive.sh text eol=lf
+prepare-vscode-docker.sh text eol=lf
+setup-src-remote-vscode.sh text eol=lf
+visualstudiocode-RD-shared-link-UBUNTU-READMEV09.md text eol=lf
+visualstudiocode-RD-shared-link-UBUNTU-READMEV10.md text eol=lf
+src-remote-devcontainer/** text eol=lf

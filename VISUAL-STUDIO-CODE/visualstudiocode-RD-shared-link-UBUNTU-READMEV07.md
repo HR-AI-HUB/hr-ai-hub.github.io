@@ -37,13 +37,37 @@ Do not use `/research-drive`.
 ### Prerequisites
 
 - Create the VM from the mandatory SRC catalog item **`TINY-24.04-BBB-4.0`**.
-- Use Ubuntu 24.04 with `sudo`, Docker, and Docker Compose installed.
+- Use Ubuntu 24.04 with `sudo` access. Docker and Docker Compose are not
+  preinstalled on every SRC VM; install them before running the deployment script.
 - Ensure the public SRC FQDN resolves to the VM and inbound TCP ports `80` and `443` are available.
 - Use a SURF Research Drive shared link with **Upload and edit** permission.
 - Allow at least 10 GB free disk space beyond project data.
 - Allow outbound access to Docker images, Anaconda, conda-forge, Open VSX, and extension services.
 
 > A code-server user can modify or delete files in the writable shared folder. Use a dedicated shared link with the smallest appropriate scope.
+
+### Install Docker and Compose on a fresh Ubuntu VM
+
+If both Docker and Compose are missing, run this on the VM as your SSH
+administrator (not as `root`). It uses Ubuntu 24.04's packages from the
+`universe` repository. Buildx is needed because the deployment builds a local
+image. Do not mix these packages with packages from Docker's own APT repository.
+
+```bash
+sudo apt update &&
+sudo apt install docker.io docker-compose-v2 docker-buildx &&
+sudo systemctl enable --now docker &&
+sudo docker version &&
+sudo docker compose version &&
+sudo docker buildx version
+```
+
+Confirm `sudo docker version` shows both **Client** and **Server**, and
+`sudo docker compose version` reports Compose v2. If APT cannot find a package,
+check that `universe` is enabled or ask the VM administrator. There is no need
+to add your SSH user to the `docker` group; the installer uses `sudo` for Docker.
+
+Then continue with [the deployment script](#3-create-the-interactive-deployment-script).
 
 ## 2. Security model
 
@@ -53,15 +77,51 @@ The installer prompts only for values that must be entered manually:
 - `RD_PASSWORD`
 - `DOMAIN`
 
-It generates `CODE_SERVER_PASSWORD` automatically with OpenSSL and writes it
-internally to the VM's root-owned `.env`; it never prompts the end user to
-enter a browser password. The installer does not print the generated password.
-Before the first browser login, the end user retrieves it directly from `.env`
-with `sudo`, then copy/pastes it into the code-server login form:
+On a fresh install, the installer generates `CODE_SERVER_PASSWORD` with
+OpenSSL and saves it in the root-owned `~/VSCode/.env` before creating
+`docker-compose.yaml` or running `docker compose config` or `up`. It does not
+prompt for or print the generated browser password.
+
+### Replace the password in an existing `.env`
+
+To generate a new password, run this whole block in your Ubuntu Bash session
+before Docker Compose reads `.env`. It changes only the password entry:
 
 ```bash
-cd ~/VSCode
-sudo awk -F= '/^CODE_SERVER_PASSWORD=/{print $2}' .env
+(
+  cd "$HOME/VSCode" || exit 1
+  if ! sudo grep -q '^CODE_SERVER_PASSWORD=' .env; then
+    printf '%s\n' 'Cannot replace CODE_SERVER_PASSWORD: .env is unreadable or the entry is missing.' >&2
+    exit 1
+  fi
+  new_password=$(openssl rand -hex 32) &&
+    sudo sed -i -f - .env <<< "s/^CODE_SERVER_PASSWORD=.*/CODE_SERVER_PASSWORD='$new_password'/"
+)
+```
+
+The closing `)` ends the block and returns you to the normal shell prompt.
+No `quit` or `exit` command is needed. Do not add `&&` after the `sed` command:
+Bash would show a `>` prompt while waiting for another command. If that happens,
+press `Ctrl+C` and paste the complete block again.
+
+Do not edit `PUID` or `PGID` by hand; the installer sets them from the dedicated
+`codeserver` account. If you rerun the installer, answer `y` at the `.env` reuse
+prompt to keep the new password. If code-server has already been started,
+recreate only that container to apply the change:
+
+```bash
+cd "$HOME/VSCode" &&
+sudo docker compose up -d --no-deps --force-recreate code-server
+```
+
+### Read the password for browser login
+
+Once code-server is running, use this read-only command to copy the password
+into its login form. It strips the quotes without dropping any trailing `=`:
+
+```bash
+cd "$HOME/VSCode" &&
+sudo sed -n "s/^CODE_SERVER_PASSWORD='\([^']*\)'$/\1/p" .env
 ```
 
 Run this only in a private terminal session. Do not share the terminal screen,
@@ -72,7 +132,8 @@ it in an approved password manager after logging in.
 
 After the installer completes, `~/VSCode/.env` has this structure. The values
 shown as `REDACTED` are placeholders only; do not replace the generated file
-with this example and do not disclose the actual values.
+with this example and do not disclose the actual values. `PUID` and `PGID` below
+are examples; the installer uses the numeric IDs assigned on your VM.
 
 ```dotenv
 # SURF Research Drive public shared link. Do not put credentials in this URL.
@@ -85,8 +146,8 @@ RD_MOUNT_DIR='/srv/code-server/research-drive'
 RD_CACHE_DIR='/srv/code-server/rclone-cache'
 
 # Code Server
-PUID=499999
-PGID=499998
+PUID=995
+PGID=994
 TZ='Europe/Amsterdam'
 CODE_SERVER_PASSWORD='REDACTED_AUTOMATICALLY_GENERATED_PASSWORD'
 
@@ -94,7 +155,7 @@ CODE_SERVER_PASSWORD='REDACTED_AUTOMATICALLY_GENERATED_PASSWORD'
 DOMAIN='YOUR_VM.YOUR_CO.src.surf-hosted.nl'
 ```
 
-The only safe verification command displays permissions, not secrets:
+To check permissions without displaying secrets:
 
 ```bash
 cd ~/VSCode
@@ -102,15 +163,7 @@ sudo stat -c '%U:%G %a %n' .env
 ```
 
 Expected output includes `root:root 600`. Do not use `cat .env` on a shared
-screen or record it in shell logs. If the browser password is lost, generate a
-replacement on the VM, edit the root-owned `.env`, and recreate code-server:
-
-```bash
-cd ~/VSCode
-openssl rand -base64 32
-sudo nano .env
-sudo docker compose up -d --force-recreate code-server
-```
+screen or record it in shell logs.
 
 Do not commit `.env`, copy it to notebooks, include it in screenshots, or paste it into support requests.
 
@@ -156,6 +209,8 @@ fi
 if [[ "$reuse" =~ ^[Yy]$ ]]; then
   [ "$(stat -c '%U:%G' "$ENV_FILE")" = 'root:root' ] || die '.env must be owned by root:root'
   [ "$(stat -c '%a' "$ENV_FILE")" = '600' ] || die '.env must have mode 600'
+  sudo awk '/^PUID=/{uids++} /^PGID=/{gids++} END{exit !(uids == 1 && gids == 1)}' "$ENV_FILE" || 
+    die '.env must contain exactly one PUID= entry and one PGID= entry'
 else
   RD_SHARED_LINK="$(prompt_required 'SURF Research Drive shared link URL')"
   [[ "$RD_SHARED_LINK" =~ ^https://hr\.data\.surf\.nl/s/[A-Za-z0-9_-]+$ ]] || die 'Invalid shared-link URL'
@@ -165,7 +220,26 @@ else
   CODE_SERVER_PASSWORD="$(openssl rand -base64 32)"
   DOMAIN="$(prompt_required 'Public SRC FQDN')"
   [[ "$DOMAIN" != *://* && "$DOMAIN" != */* ]] || die 'DOMAIN must be a hostname only'
+fi
 
+if ! getent passwd "$SERVICE_USER" >/dev/null; then
+  if ! getent group "$SERVICE_USER" >/dev/null; then
+    sudo groupadd --system "$SERVICE_USER"
+  fi
+  sudo useradd --system --gid "$SERVICE_USER" --create-home \
+    --home-dir /var/lib/code-server --shell /usr/sbin/nologin "$SERVICE_USER"
+fi
+account="$(getent passwd "$SERVICE_USER")" || die 'Could not look up the codeserver system account'
+IFS=: read -r _ _ service_uid service_gid _ service_home service_shell <<< "$account"
+[[ "$service_uid" =~ ^[1-9][0-9]*$ && "$service_gid" =~ ^[1-9][0-9]*$ &&
+   "$service_home" == /var/lib/code-server && "$service_shell" == /usr/sbin/nologin &&
+   "$(id -gn "$SERVICE_USER")" == "$SERVICE_USER" ]] || 
+  die 'Existing codeserver account must be a non-login account with home /var/lib/code-server and primary group codeserver'
+printf 'Using codeserver service account UID:GID %s:%s\n' "$service_uid" "$service_gid"
+
+if [[ "$reuse" =~ ^[Yy]$ ]]; then
+  sudo sed -i -e "s/^PUID=.*/PUID=$service_uid/" -e "s/^PGID=.*/PGID=$service_gid/" "$ENV_FILE"
+else
   sudo install -o root -g root -m 600 /dev/null "$ENV_FILE"
   sudo tee "$ENV_FILE" >/dev/null <<EOF
 # SURF Research Drive public shared link. Do not put credentials in this URL.
@@ -178,8 +252,8 @@ RD_MOUNT_DIR='/srv/code-server/research-drive'
 RD_CACHE_DIR='/srv/code-server/rclone-cache'
 
 # Code Server
-PUID=499999
-PGID=499998
+PUID=$service_uid
+PGID=$service_gid
 TZ='Europe/Amsterdam'
 CODE_SERVER_PASSWORD='$CODE_SERVER_PASSWORD'
 
@@ -198,15 +272,7 @@ TOKEN="${BASH_REMATCH[1]}"
 [ "$CODE_SERVER_USER" = "$SERVICE_USER" ] || die 'CODE_SERVER_USER must be codeserver'
 [ "$RD_MOUNT_DIR" = "$MOUNT_DIR" ] || die "RD_MOUNT_DIR must be $MOUNT_DIR"
 [ "$RD_CACHE_DIR" = "$CACHE_DIR" ] || die "RD_CACHE_DIR must be $CACHE_DIR"
-[ "$PUID" = '499999' ] && [ "$PGID" = '499998' ] || die 'PUID/PGID must be 499999/499998'
-
-if ! getent group 499998 >/dev/null; then sudo groupadd --gid 499998 "$SERVICE_USER"; fi
-if ! id "$SERVICE_USER" >/dev/null 2>&1; then
-  sudo useradd --system --uid 499999 --gid 499998 --create-home \
-    --home-dir /var/lib/code-server --shell /usr/sbin/nologin "$SERVICE_USER"
-fi
-[ "$(id -u "$SERVICE_USER")" = '499999' ] || die 'codeserver UID mismatch'
-[ "$(id -g "$SERVICE_USER")" = '499998' ] || die 'codeserver GID mismatch'
+[ "$PUID" = "$service_uid" ] && [ "$PGID" = "$service_gid" ] || die 'PUID/PGID must match the codeserver account'
 
 sudo apt-get update
 sudo apt-get install -y ca-certificates curl fuse3 rclone
@@ -256,11 +322,9 @@ mountpoint -q "$MOUNT_DIR" || die 'Research Drive mount did not become available
 
 cat > "$SCRIPT_DIR/Dockerfile" <<'EOF'
 FROM lscr.io/linuxserver/code-server:latest
-USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bash bzip2 ca-certificates curl git tar \
     && rm -rf /var/lib/apt/lists/*
-USER abc
 EOF
 
 cat > "$SCRIPT_DIR/docker-compose.yaml" <<'EOF'
@@ -312,27 +376,24 @@ sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" config --quiet
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" build --pull code-server
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" pull caddy
 
-# The LinuxServer image changes its internal abc account to PUID:PGID during
-# container startup. Repair the managed bind mount ownership before startup;
-# do not use `docker compose run`, which bypasses this initialization.
+# Keep the image's default init so it can map abc to the host service account.
 sudo install -d -m 0700 "$SCRIPT_DIR/config"
-# This LinuxServer image runs code-server as abc (911:1001). PUID and PGID
-# remain fixed host service-account identifiers for the Research Drive mount.
-sudo chown -R 911:1001 "$SCRIPT_DIR/config"
+sudo chown -R "$PUID:$PGID" "$SCRIPT_DIR/config"
 sudo chmod 0700 "$SCRIPT_DIR/config"
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d code-server
+code_server_ready() {
+  sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T --user abc code-server \
+    sh -c '[ "$(id -u):$(id -g)" = "$1" ] && [ -w /config ] && [ -x /config ] &&
+      [ -r /config/research-drive ] && [ -w /config/research-drive ] && [ -x /config/research-drive ]' \
+    sh "$PUID:$PGID"
+}
 for _ in {1..30}; do
-  if sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
-    sh -lc 'test -w /config'; then
-    break
-  fi
+  if code_server_ready; then break; fi
   sleep 1
 done
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
-  sh -lc 'test -w /config' || \
-  die 'code-server did not become ready with a writable /config directory'
+code_server_ready || die "code-server did not become ready as $PUID:$PGID with writable /config and Research Drive directories"
 
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T --user abc code-server \
   bash -lc '
     set -Eeuo pipefail
     CONDA_DIR=/config/anaconda3
@@ -372,7 +433,7 @@ extensions=(
 )
 failed_extensions=()
 for extension in "${extensions[@]}"; do
-  if ! sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+  if ! sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T --user abc code-server \
     /app/code-server/bin/code-server --install-extension "$extension"; then
     printf 'WARNING: Extension installation failed: %s\n' "$extension" >&2
     failed_extensions+=("$extension")
@@ -380,9 +441,9 @@ for extension in "${extensions[@]}"; do
 done
 sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d
 
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server \
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T --user abc code-server \
   bash -lc 'test -x /config/anaconda3/bin/python && test -x /config/micromamba/bin/micromamba && ls -la /config/research-drive'
-sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T code-server /app/code-server/bin/code-server --list-extensions
+sudo docker compose -f "$SCRIPT_DIR/docker-compose.yaml" exec -T --user abc code-server /app/code-server/bin/code-server --list-extensions
 if [ "${#failed_extensions[@]}" -gt 0 ]; then
   printf 'Deployment completed, but these extensions were not installed: %s\n' "${failed_extensions[*]}" >&2
   printf 'Install only extensions available through Open VSX; Marketplace-only extensions are unsupported in code-server.\n' >&2
@@ -393,20 +454,18 @@ printf '\nDeployment complete. Open https://%s\n' "$DOMAIN"
 Validate and run it:
 
 ```bash
-cd ~/VSCode
-bash -n deploy-vscode-research-drive.sh
-chmod 700 deploy-vscode-research-drive.sh
+cd "$HOME/VSCode" &&
+bash -n deploy-vscode-research-drive.sh &&
+chmod 700 deploy-vscode-research-drive.sh &&
 ./deploy-vscode-research-drive.sh
 ```
 
 The first installation downloads a large Docker image, Anaconda, Python packages, and extensions. Do not interrupt it unless a command reports an error.
 
-> The deployment script repairs the ownership and permissions of its managed
-> `~/VSCode/config` directory on every run. The LinuxServer image uses its
-> internal `abc` account (`911:1001`) for that directory; the fixed
-> `499999:499998` IDs remain the host `codeserver` service-account IDs used for
-> the Research Drive mount. The same commands therefore work for both a fresh
-> deployment and a rerun after a failed deployment.
+> Ubuntu allocates a free UID and GID when it creates the dedicated `codeserver`
+> account and group. The installer reuses that account on later runs and aligns
+> `.env`, Research Drive access, and `~/VSCode/config` with its actual IDs. The
+> LinuxServer image's init maps its internal `abc` account to those same IDs.
 
 ## 4. Validation checklist
 
@@ -416,16 +475,21 @@ Run the following on the VM after successful deployment:
 cd ~/VSCode
 sudo systemctl status research-drive-rclone.service --no-pager
 mountpoint /srv/code-server/research-drive
+id codeserver
+sudo docker compose exec -T --user abc code-server id
 sudo -u codeserver touch /srv/code-server/research-drive/.code-server-write-test
 sudo -u codeserver rm /srv/code-server/research-drive/.code-server-write-test
-sudo docker compose exec code-server ls -la /config/research-drive
-sudo docker compose exec code-server /config/anaconda3/bin/python --version
-sudo docker compose exec code-server /config/anaconda3/bin/conda --version
-sudo docker compose exec code-server /config/micromamba/bin/micromamba --version
-sudo docker compose exec code-server /config/anaconda3/bin/jupyter kernelspec list
-sudo docker compose exec code-server code-server --list-extensions
+sudo docker compose exec --user abc code-server ls -la /config/research-drive
+sudo docker compose exec --user abc code-server /config/anaconda3/bin/python --version
+sudo docker compose exec --user abc code-server /config/anaconda3/bin/conda --version
+sudo docker compose exec --user abc code-server /config/micromamba/bin/micromamba --version
+sudo docker compose exec --user abc code-server /config/anaconda3/bin/jupyter kernelspec list
+sudo docker compose exec --user abc code-server code-server --list-extensions
 sudo docker compose config | awk '/DEFAULT_WORKSPACE:/ {print $2}'
 ```
+
+The host `codeserver` and container `abc` should report the same numeric UID
+and primary GID.
 
 The final command must output:
 
@@ -616,3 +680,35 @@ At a high level:
 
 This route provides model access on the VM, but it does not make those models
 appear in the GitHub Copilot Chat model picker.
+
+## Appendix A: Install official Visual Studio Code for the Ubuntu VM
+
+### Recommended: Windows VS Code with Remote - SSH
+
+Once SSH works from Windows PowerShell, use official VS Code on Windows to
+connect to the Ubuntu VM. Remote - SSH installs Microsoft's VS Code Server
+automatically on the VM. Your project files and remote terminal stay on the
+VM. No Ubuntu desktop, new inbound port, or changes to code-server are needed.
+
+| Step | Where | What to do |
+| --- | --- | --- |
+| 1 | Windows | Install and open [official VS Code Desktop](https://code.visualstudio.com/download), not code-server in your browser. |
+| 2 | Windows VS Code | Press `Ctrl+Shift+X` and install Microsoft's [Remote - SSH](https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-ssh) extension. |
+| 3 | Windows VS Code | For a new VM, verify its SSH host fingerprint with your administrator or through the trusted VM console before trusting it, even if OpenSSH already saved the key. Press `Ctrl+Shift+P`, run **Remote-SSH: Add New SSH Host...**, and enter `ssh USER@VM_HOST` using the same username and hostname or IP address as your working SSH login. Select your user SSH config file. |
+| 4 | Windows VS Code | Run **Remote-SSH: Connect to Host...**, select the host, and choose **Linux** if prompted. Wait for VS Code Server to install. The bottom-left status bar should show **SSH: VM_HOST** with your host name or address. |
+| 5 | SSH-connected window | Use **File > Open Folder** to open your project. If Research Drive is already mounted using this guide and your SSH account has access, open `/srv/code-server/research-drive`. In the VS Code terminal, run `hostname` and confirm it reports the Ubuntu VM's hostname. |
+| 6 | SSH-connected window | Install Microsoft's [Foundry Toolkit for VS Code](https://marketplace.visualstudio.com/items?itemName=ms-windows-ai-studio.windows-ai-studio). Choose **Install in SSH** if prompted. The Toolkit requires the [.NET Runtime on Ubuntu](https://learn.microsoft.com/dotnet/core/install/linux-ubuntu-install). Run `dotnet --list-runtimes` on the VM to check what is installed. |
+| 7 | Foundry Toolkit | Sign in through the **Azure** sidebar. In **Foundry Toolkit > My Resources > Set Foundry Project**, select your existing project. Open a deployed model in **Model Playground** and send a short, non-sensitive test prompt to verify access. |
+
+### Alternative: Install the graphical VS Code app on Ubuntu itself
+
+Use this option if you want the editor window to run inside the Ubuntu VM.
+You can install the app over SSH, but you need an Ubuntu graphical session to
+open it. For an SSH-only VM, use the Remote - SSH option above instead.
+
+| Step | What to do on the Ubuntu 24.04 x64 VM |
+| --- | --- |
+| 1 | Prepare the download tools: `sudo apt update && sudo apt install curl ca-certificates` |
+| 2 | Download Microsoft's official x64 package to your home directory: `curl -fL https://update.code.visualstudio.com/latest/linux-deb-x64/stable -o "$HOME/vscode-amd64.deb"` |
+| 3 | After the download succeeds, install it: `sudo apt install "$HOME/vscode-amd64.deb"` |
+| 4 | Verify with `code --version`. Then open **Visual Studio Code** from Ubuntu's application menu in the graphical session. |
